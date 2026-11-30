@@ -14,6 +14,8 @@ type Query = Record<string, string | number | boolean | undefined | null>;
 export interface Api {
   get<T>(path: string, query?: Query): Promise<T>;
   post<T>(path: string, body?: unknown): Promise<T>;
+  /** GET a non-JSON body (e.g. a CSV export) as text. */
+  getText?(path: string, query?: Query): Promise<string>;
 }
 
 export function detailText(body: unknown): string {
@@ -43,11 +45,11 @@ export function createApi(
   fetchImpl: typeof fetch = (...a) => fetch(...a),
   onStatus: (status: number) => void = () => {},
 ): Api {
-  async function call<T>(method: string, path: string, query?: Query, body?: unknown): Promise<T> {
+  async function call<T>(method: string, path: string, query?: Query, body?: unknown, raw = false): Promise<T> {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
     const url = `${base}${path}${qs.size ? `?${qs.toString()}` : ""}`;
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers: Record<string, string> = { Accept: raw ? "text/csv, text/plain, application/json" : "application/json" };
     const token = getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -75,10 +77,11 @@ export function createApi(
     }
     if (res.status === 401) onUnauthorized();
     if (!res.ok) throw new ApiError(res.status, detailText(parsed) || res.statusText || "request failed");
-    return parsed as T;
+    return (raw ? text : parsed) as T;
   }
   return {
     get: (path, query) => call("GET", path, query),
     post: (path, body) => call("POST", path, undefined, body ?? {}),
+    getText: (path, query) => call<string>("GET", path, query, undefined, true),
   };
 }

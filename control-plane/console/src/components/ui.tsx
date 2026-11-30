@@ -11,6 +11,7 @@ const TONE: Record<string, string> = {
   SUCCEEDED: "ok", PAUSED: "warn", PARTIAL: "warn", QUEUED: "info", HEALTHY: "ok", UNHEALTHY: "danger", AVAILABLE: "ok", FAILING: "danger",
   OK: "ok", CONFIGURED: "info", ERROR: "danger", NOT_CONFIGURED: "muted",
   CONNECTED: "ok", UNREACHABLE: "danger", CONSISTENT: "ok", DRIFT: "danger", MATCH: "ok", DIFF: "danger",
+  HIGH: "danger", MEDIUM: "warn", LOW: "info", INFO: "muted",
   RUNNING: "ok", STOPPED: "muted", TERMINATED: "muted", STOPPING: "warn", STARTING: "warn",
 };
 

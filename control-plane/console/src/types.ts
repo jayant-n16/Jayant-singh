@@ -2,7 +2,7 @@ export interface Me {
   subject: string;
   roles: string[];
   can: { approve: boolean; operate: boolean; read: boolean };
-  features: { aiops: boolean; finops: boolean; jit: boolean; dr: boolean; inventory?: boolean; databases?: boolean; consistency?: boolean; integrations?: boolean; network?: boolean; replication?: boolean; dr_jobs?: boolean };
+  features: { aiops: boolean; finops: boolean; jit: boolean; dr: boolean; inventory?: boolean; databases?: boolean; consistency?: boolean; integrations?: boolean; network?: boolean; replication?: boolean; dr_jobs?: boolean; assessment?: boolean };
 }
 
 export type ProposalStatus =
@@ -316,3 +316,51 @@ export interface TagMap { tags: Record<string, string>; changes: string[]; dropp
 export interface DrJob { id: string; kind: string; target: string; status: string; step: string; payload: Record<string, unknown>; state: Record<string, unknown>; error: string | null; requested_by: string; created_at: string; updated_at: string }
 export interface DrJobModule { kind: string; title: string; action: string; fields: import("./components/ui").Field[]; summary: Record<string, unknown>; jobs: DrJob[] }
 export interface DrJobsStatus { modules: DrJobModule[] }
+
+export type Severity = "high" | "medium" | "low" | "info";
+
+export interface AssessmentRun {
+  id: string;
+  triggered_by: string;
+  started_at: string | null;
+  finished_at: string | null;
+  databases_found: number;
+  findings_high: number;
+  findings_medium: number;
+  source_errors: { source: string; error: string }[];
+}
+
+export interface AssessedDb {
+  id: string;
+  run_id: string;
+  cloud: string;
+  scope: string;
+  region: string;
+  kind: string;
+  name: string;
+  engine: string;
+  engine_version: string | null;
+  size: string | null;
+  storage_gb: number | null;
+  max_severity: Severity | "none";
+  counts: Record<Severity, number>;
+  cross_region_copy: boolean | null;
+  support_status: string | null;
+  resource_id: string;
+  has_in_database: boolean;
+}
+
+export interface Finding {
+  rule: string;
+  severity: Severity;
+  title: string;
+  evidence: string;
+  value: unknown;
+  doc: string;
+  advice: string;
+}
+
+export interface AssessedDbDetail extends AssessedDb {
+  asset: Record<string, unknown>;
+  findings: Finding[];
+}

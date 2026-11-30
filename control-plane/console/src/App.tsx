@@ -12,6 +12,7 @@ import Databases from "./pages/Databases";
 import Dr from "./pages/Dr";
 import FinOps from "./pages/FinOps";
 import Infrastructure from "./pages/Infrastructure";
+import Assessment from "./pages/Assessment";
 import Integrations from "./pages/Integrations";
 import Network from "./pages/Network";
 import DrJobs from "./pages/DrJobs";
@@ -94,6 +95,7 @@ function SignedIn({ config }: { config: ConsoleConfig }) {
             <NavLink to="/proposals">Proposals</NavLink>
             {m.features.inventory ? <NavLink to="/infrastructure">Infrastructure</NavLink> : null}
             {m.features.databases ? <NavLink to="/databases">Databases</NavLink> : null}
+            {m.features.assessment ? <NavLink to="/assessment">DB assessment</NavLink> : null}
             {m.can.approve ? <NavLink to="/audit">Audit log</NavLink> : null}
             {m.features.dr ? <NavLink to="/dr">DR breakers</NavLink> : null}
             {m.features.finops ? <NavLink to="/finops">FinOps</NavLink> : null}
@@ -112,6 +114,7 @@ function SignedIn({ config }: { config: ConsoleConfig }) {
               <Route path="/proposals/:id" element={<ProposalDetail />} />
               <Route path="/audit" element={<Audit />} />
               <Route path="/infrastructure" element={<Feature on={m.features.inventory === true} name="Infrastructure"><Infrastructure /></Feature>} />
+              <Route path="/assessment" element={<Feature on={m.features.assessment === true} name="Database assessment"><Assessment /></Feature>} />
               <Route path="/databases" element={<Feature on={m.features.databases === true} name="Databases"><Databases /></Feature>} />
               <Route path="/replication" element={<Feature on={m.features.replication === true} name="DR replication"><Replication /></Feature>} />
               <Route path="/dr-jobs" element={<Feature on={m.features.dr_jobs === true} name="DR jobs"><DrJobs /></Feature>} />
