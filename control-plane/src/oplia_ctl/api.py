@@ -37,6 +37,11 @@ GET  /audit/events                    approver: audit log, newest first (?before
 GET  /audit/verify                    approver: verify the audit hash chain
 GET  /inventory/instances             operator/approver: cached compute inventory (?cloud=&region=&state=)
 GET  /inventory/scans                 operator/approver: inventory scan history
+GET  /assessment/runs                 operator/approver: database assessment runs
+POST /assessment/runs                 operator/approver: run a read-only AWS/Azure database assessment (audited)
+GET  /assessment/assets               operator/approver: assessed databases (?run_id=&cloud=&severity=)
+GET  /assessment/assets/{id}          operator/approver: one database with its findings
+GET  /assessment/export.csv           operator/approver: the same list as CSV
 POST /inventory/instances/{id}/power  operator/approver: propose start/stop (compute.power, gated)
 GET  /databases                       operator/approver: configured databases with their last health check
 POST /databases/{name}/check          operator/approver: run a read-only health check now (audited)
@@ -67,7 +72,7 @@ import uuid
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
@@ -77,6 +82,7 @@ from oplia_ctl.aiops.engine import AIOpsEngine, AlertRejectedError
 from oplia_ctl.aiops.escalation import EscalationScheduler, Prediction, PredictionOutOfWindowError
 from oplia_ctl.aiops.matrix import Alert
 from oplia_ctl.aiops.models import PredictionStatus
+from oplia_ctl.assessment.service import AssessmentService
 from oplia_ctl.auth import AuthError, OIDCVerifier, Principal, verify_webhook
 from oplia_ctl.cloud.power import parse_target as parse_power_target
 from oplia_ctl.databases.consistency import ConsistencyChecker
@@ -244,6 +250,7 @@ def create_app(
     object_replicator: ObjectReplicator | None = None,
     image_replicator: ImageReplicator | None = None,
     dr_jobs: dict[str, JobMachine] | None = None,
+    assessment: AssessmentService | None = None,
 ) -> FastAPI:
     app = FastAPI(title="OPLIA Control Plane", version="0.1.0", docs_url=None, redoc_url=None)
 
@@ -546,6 +553,55 @@ def create_app(
     @app.get("/inventory/scans")
     def inventory_scans(_: Annotated[Principal, Depends(reader)], limit: int = 20) -> list[dict[str, Any]]:
         return list_inventory_scans(_inventory(), limit)
+
+    # ------------------------------------------------------------ assessment
+    def _assessment() -> AssessmentService:
+        if assessment is None or not assessment.configured:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                                "database assessment not configured (OPLIA_FINOPS_AWS_REGIONS, "
+                                "OPLIA_FINOPS_AZURE_SUBSCRIPTIONS or OPLIA_DATABASES)")
+        return assessment
+
+    @app.get("/assessment/runs")
+    def assessment_runs(_: Annotated[Principal, Depends(reader)], limit: int = 20) -> dict[str, Any]:
+        svc = _assessment()
+        return {"sources": svc.sources(), "runs": svc.list_runs(limit)}
+
+    @app.post("/assessment/runs", status_code=status.HTTP_201_CREATED)
+    def assessment_run(p: Annotated[Principal, Depends(reader)]) -> dict[str, Any]:
+        report = _assessment().run(triggered_by=p.subject)
+        gate.record_event(actor=p.subject, event="db_assessment_run",
+                          detail={k: report[k] for k in ("id", "databases_found", "findings_high",
+                                                         "findings_medium")}
+                          | {"source_errors": len(report["source_errors"])})
+        return report
+
+    def _filters(cloud: str | None, severity: str | None) -> None:
+        if cloud not in (None, "", "aws", "azure"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "cloud must be aws or azure")
+        if severity not in (None, "", "high", "medium", "low", "info"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "severity must be high, medium, low or info")
+
+    @app.get("/assessment/assets")
+    def assessment_assets(_: Annotated[Principal, Depends(reader)], run_id: str | None = None,
+                          cloud: str | None = None, severity: str | None = None) -> list[dict[str, Any]]:
+        _filters(cloud, severity)
+        return _assessment().list_assets(run_id=run_id or None, cloud=cloud or None, severity=severity or None)
+
+    @app.get("/assessment/assets/{asset_id}")
+    def assessment_asset(asset_id: str, _: Annotated[Principal, Depends(reader)]) -> dict[str, Any]:
+        a = _assessment().get_asset(asset_id)
+        if a is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown assessed database")
+        return a
+
+    @app.get("/assessment/export.csv")
+    def assessment_csv(_: Annotated[Principal, Depends(reader)], run_id: str | None = None,
+                       cloud: str | None = None, severity: str | None = None) -> Response:
+        _filters(cloud, severity)
+        body = _assessment().export_csv(run_id=run_id or None, cloud=cloud or None, severity=severity or None)
+        return Response(body, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="oplia-db-assessment.csv"'})
 
     # ------------------------------------------------------------ databases
     def _dbs() -> DatabaseRegistry:
@@ -968,6 +1024,7 @@ def create_app(
                              "consistency": consistency is not None, "integrations": integrations is not None,
                              "network": network is not None, "replication": replication_on,
                              "dr_jobs": bool(jobs_by_kind),
+                             "assessment": assessment is not None and assessment.configured,
                              "dr": dr_breaker is not None}}
 
     @app.get("/kill-switch")

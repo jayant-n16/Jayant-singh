@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import FastAPI
 
 import oplia_ctl.aiops.models
+import oplia_ctl.assessment.models
 import oplia_ctl.databases.models
 import oplia_ctl.dr.models
 import oplia_ctl.finops.models
@@ -33,6 +34,8 @@ from oplia_ctl.aiops.executors import (
 from oplia_ctl.aiops.matrix import load_matrix
 from oplia_ctl.aiops.runbooks import load_runbooks
 from oplia_ctl.api import create_app, sqlalchemy_ping
+from oplia_ctl.assessment.collect import AwsDbCollector, AzureDbCollector
+from oplia_ctl.assessment.service import build_service as build_assessment
 from oplia_ctl.auth import OIDCVerifier
 from oplia_ctl.cloud.aws_isolation import AwsInstanceIsolationExecutor
 from oplia_ctl.cloud.azure_isolation import AzureNicIsolationExecutor
@@ -247,6 +250,8 @@ def build(settings: Settings) -> FastAPI:
         object_replicator=object_replicator,
         image_replicator=image_replicator,
         dr_jobs=dr_jobs,
+        assessment=build_assessment(make_session_factory(engine), finops_cfg, db_cfg, secrets,
+                                    AwsDbCollector, AzureDbCollector),
         inventory_sf=make_session_factory(engine) if (
             finops_cfg.aws_regions or finops_cfg.azure_subscriptions or finops_cfg.gcp_scopes
             or finops_cfg.ibm_account_id) else None,

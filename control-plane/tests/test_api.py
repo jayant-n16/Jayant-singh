@@ -157,7 +157,7 @@ def test_me_reports_roles_and_capabilities(api):
     assert me["features"] == {"aiops": False, "finops": False, "jit": False, "dr": False,
                               "inventory": False, "databases": False, "consistency": False,
                               "integrations": False, "network": False, "replication": False,
-                              "dr_jobs": False}
+                              "dr_jobs": False, "assessment": False}
     nobody = api.get("/me", headers=bearer("dave")).json()  # signed in, no role: allowed, can nothing
     assert nobody["can"] == {"approve": False, "operate": False, "read": False}
     assert api.get("/me").status_code == 401

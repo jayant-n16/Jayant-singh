@@ -51,6 +51,24 @@ scrubbed of the DSN and password. `oplia-db-health` (CronJob, every 5 min) and `
 read-only flag and replication state/lag per engine. Console: **Databases**. Tested against real
 PostgreSQL 16 and MySQL 8 servers in CI; MongoDB and CockroachDB with fakes of their status commands.
 
+## Database discovery and assessment (AWS and Azure)
+
+**Details, rules and least-privilege permissions: [docs/db-assessment.md](docs/db-assessment.md)**
+
+Read-only discovery of AWS RDS (instances, Aurora / Multi-AZ clusters, Global Database), DynamoDB, and
+Azure SQL Database, SQL Managed Instance, PostgreSQL and MySQL flexible servers, Cosmos DB and Azure
+Cache for Redis in the regions / subscriptions of `OPLIA_FINOPS_AWS_REGIONS` and
+`OPLIA_FINOPS_AZURE_SUBSCRIPTIONS` (GCP is not included). Each database is checked against
+deterministic rules (engine support dates where the API gives them, backups, HA, a copy outside the
+region, encryption, public access, TLS, deletion protection, change-capture readiness); every finding
+names its evidence field and documentation link, and a value the API does not return is "unknown",
+never a pass or a fail. Databases registered in `OPLIA_DATABASES` (PostgreSQL, MySQL) also get
+in-database detail (schemas, tables, routines, size); OPLIA never connects to unregistered databases.
+`oplia-db-assess` (CronJob, daily) and `POST /assessment/runs` (operator/approver, audited) run it;
+console: **DB assessment** with filters, per-database evidence and CSV export. Tested with moto (AWS),
+the real azure-mgmt-resource models (Azure) and real PostgreSQL 16 / MySQL 8; **not run against a real
+AWS account or Azure subscription**.
+
 ## DR consistency checks
 
 **Production setup, step by step, for all six engines: [docs/dr-production-setup.md](docs/dr-production-setup.md)**
@@ -513,6 +531,8 @@ services, read from their official pages, are in docs/migration-engine.md ("Quot
 | GET | `/dr/breakers`, `/dr/incidents` | OIDC: operator or approver |
 | POST | `/dr/breakers/{stream}/trip`, `/reset` | OIDC: approver |
 | POST | `/aiops/predictions/{id}/cancel` | OIDC: operator or approver |
+| GET/POST | `/assessment/runs` | OIDC: operator or approver (POST runs a read-only assessment, audited) |
+| GET | `/assessment/assets`, `/assessment/assets/{id}`, `/assessment/export.csv` | OIDC: operator or approver |
 
 ## Configuration
 
