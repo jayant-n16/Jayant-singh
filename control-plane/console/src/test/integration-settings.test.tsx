@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { ApiError } from "../api";
 import Integrations from "../pages/Integrations";
 import { buildChange } from "../pages/IntegrationSettings";
 import type { IntegrationSettings, SettingsCatalog } from "../types";
@@ -73,6 +74,33 @@ describe("integration settings", () => {
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).queryByLabelText(/Secret/)).not.toBeInTheDocument();
     expect(within(dialog).getByText(/OPLIA_SECRET_<NAME>/)).toBeInTheDocument();
+  });
+
+  it("a value the server refuses (e.g. east-us as an AWS region) shows the error and keeps the dialog open", async () => {
+    const aws: IntegrationSettings = {
+      name: "aws", category: "cloud", note: "",
+      fields: [{ key: "OPLIA_FINOPS_AWS_REGIONS", label: "AWS regions", kind: "list", options: [], help: "",
+        value: null, source: "default" }],
+      secrets: [],
+    };
+    const detail = "AWS regions: 'east-us' is not an AWS region (e.g. us-east-1, ap-south-1; 39 regions are known "
+      + "to the installed AWS SDK)";
+    const { api, calls } = fakeApi([
+      { method: "GET", path: "/integrations", reply: [{ ...status[0], name: "aws", category: "cloud" }] },
+      { method: "GET", path: "/settings/integrations", reply: { ...catalog(false), integrations: [aws] } },
+      { method: "POST", path: "/settings/integrations/aws", reply: new ApiError(422, detail) },
+    ]);
+    renderAt(<Integrations />, { api, user: me() });
+    await userEvent.click(await screen.findByRole("button", { name: "Edit settings of aws" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText(/AWS regions/), "east-us");
+    await userEvent.type(within(dialog).getByLabelText("Reason"), "scan the east region please");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Propose change" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("'east-us' is not an AWS region");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "POST")!.body).toMatchObject({
+      values: { OPLIA_FINOPS_AWS_REGIONS: ["east-us"] }, reason: "scan the east region please" });
+    expect(screen.queryByRole("link", { name: "open the proposal" })).not.toBeInTheDocument();
   });
 
   it("buildChange sends lists, reverts a cleared applied value and refuses no-op changes", () => {

@@ -65,6 +65,169 @@ class SettingsError(ValueError):
     """A change was refused. The message never contains a secret value."""
 
 
+# ------------------------------------------------------------------------------------------ validators
+# Each check receives one value (a list field: one entry) and whether this is a dev control plane, and raises
+# SettingsError with a message that names what is wrong. The rules match the drivers that use the values, so
+# a value accepted here is one the integration can actually start with.
+Check = Callable[[str, bool], None]
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+# Google Cloud project ID: 6-30 characters, lowercase letters, digits and hyphens, starting with a letter and not
+# ending with a hyphen (https://cloud.google.com/resource-manager/docs/creating-managing-projects)
+_GCP_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+_GCP_SCOPE_RE = re.compile(r"^(projects/[a-z][a-z0-9-]{4,28}[a-z0-9]|folders/\d{1,32}|organizations/\d{1,32})$")
+# IBM account IDs go into API paths; letters, digits, '_' and '-' only (no format beyond that is enforced)
+_IBM_ACCOUNT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# Vault paths, mounts, roles and namespaces: path segments of letters, digits, '_', '-', '.'
+_VAULT_PATH_RE = re.compile(r"^(?!\.{1,2}(/|$))(?!.*/\.{1,2}(/|$))[A-Za-z0-9_.-]{1,128}(/[A-Za-z0-9_.-]{1,128}){0,7}$")
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+
+def _fail(label: str, msg: str) -> None:
+    raise SettingsError(f"{label}: {msg}")
+
+
+def _aws_regions() -> frozenset[str]:
+    """Every region in the installed botocore partition data (no hard-coded list).
+
+    Pseudo-regions such as ``aws-global`` are excluded: only names matching their partition's region pattern."""
+    from botocore.loaders import create_loader
+
+    data = create_loader().load_data("partitions")
+    out: set[str] = set()
+    for p in data.get("partitions", []):
+        pattern = re.compile(p.get("regionRegex", "^$"))
+        out.update(r for r in p.get("regions", {}) if pattern.match(r))
+    return frozenset(out)
+
+
+def check_aws_region(v: str, dev: bool) -> None:
+    regions = _aws_regions()
+    if v not in regions:
+        _fail("AWS regions", f"{v!r} is not an AWS region (e.g. us-east-1, ap-south-1; "
+                             f"{len(regions)} regions are known to the installed AWS SDK)")
+
+
+def check_guid(label: str) -> Check:
+    def check(v: str, dev: bool) -> None:
+        if not _GUID_RE.fullmatch(v):
+            _fail(label, f"{v!r} is not a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)")
+    return check
+
+
+def check_regex(label: str, pattern: re.Pattern[str], expected: str) -> Check:
+    def check(v: str, dev: bool) -> None:
+        if not pattern.fullmatch(v):
+            _fail(label, f"{v!r} is not valid: {expected}")
+    return check
+
+
+def check_url(label: str, *, schemes: tuple[str, ...] = ("https",), dev_http_loopback: bool = False,
+              path_allowed: bool = True) -> Check:
+    """An absolute URL with one of ``schemes`` and a host; no credentials in it.
+
+    ``dev_http_loopback``: plain http is also accepted on a dev control plane, for localhost only."""
+    def check(v: str, dev: bool) -> None:
+        from urllib.parse import urlsplit
+
+        try:
+            u = urlsplit(v)
+            host, _ = u.hostname, u.port  # .port raises ValueError for a bad port
+        except ValueError:
+            _fail(label, f"{v!r} is not a valid URL")
+        allowed = list(schemes)
+        if dev_http_loopback and dev and u.scheme == "http" and host in _LOOPBACK:
+            allowed.append("http")
+        if u.scheme not in allowed:
+            extra = " (http only for localhost on a dev control plane)" if dev_http_loopback else ""
+            _fail(label, f"must start with {' or '.join(s + '://' for s in schemes)}{extra}")
+        if not host:
+            _fail(label, "has no host name")
+        if u.username or u.password:
+            _fail(label, "must not contain a user name or password")
+        if u.fragment:
+            _fail(label, "must not contain a '#' fragment")
+        if not path_allowed and (u.path not in ("", "/") or u.query):
+            _fail(label, "must be the base URL only, without a path or query")
+    return check
+
+
+def check_choice_list(label: str, options: tuple[str, ...]) -> Check:
+    def check(v: str, dev: bool) -> None:
+        if v not in options:
+            _fail(label, f"{v!r} must be one of {', '.join(options)}")
+    return check
+
+
+def _check_gitlab_project(v: str, dev: bool) -> None:
+    from oplia_ctl.drivers.cicd.gitlab import _PROJECT_RE
+
+    if not _PROJECT_RE.fullmatch(v):
+        _fail("Project ID", "must be numeric or 'group/project'")
+
+
+def _check_gitlab_ref(v: str, dev: bool) -> None:
+    from oplia_ctl.drivers.cicd.gitlab import _REF_RE
+
+    if not _REF_RE.fullmatch(v) or ".." in v:
+        _fail("Branch (ref)", "letters, digits, '_', '.', '/' and '-' only, without '..'")
+
+
+def _check_github_repo(v: str, dev: bool) -> None:
+    from oplia_ctl.drivers.cicd.github import _REPO_RE
+
+    if not _REPO_RE.fullmatch(v):
+        _fail("Repository (owner/repo)", "must be 'owner/repo'")
+
+
+def _check_github_event(label: str) -> Check:
+    def check(v: str, dev: bool) -> None:
+        from oplia_ctl.drivers.cicd.github import _EVENT_RE
+
+        if not _EVENT_RE.fullmatch(v):
+            _fail(label, "1-100 letters, digits, '_', '.' or '-'")
+    return check
+
+
+def _check_jenkins_job(v: str, dev: bool) -> None:
+    from oplia_ctl.drivers.cicd.jenkins import job_path
+
+    try:
+        job_path(v)
+    except ValueError as exc:
+        _fail("Job path", str(exc))
+
+
+def _check_dn(label: str) -> Check:
+    def check(v: str, dev: bool) -> None:
+        from oplia_ctl.identity.providers.ad import _DN
+
+        if not _DN.fullmatch(v):
+            _fail(label, "must be a distinguished name, e.g. CN=svc-oplia,OU=Service,DC=example,DC=com")
+    return check
+
+
+def _cross_github(env: dict[str, str], dev: bool) -> None:
+    remediate = env.get("OPLIA_CICD__GITHUB_EVENT_TYPE") or "oplia-drift-remediation"
+    destroy = env.get("OPLIA_CICD__GITHUB_DESTROY_EVENT_TYPE") or "oplia-ttl-destroy"
+    if remediate == destroy:
+        raise SettingsError("Remediation and TTL destroy event types must differ")
+
+
+def _cross_ad(env: dict[str, str], dev: bool) -> None:
+    url = env.get("OPLIA_IDENTITY_AD_URL", "")
+    start_tls = env.get("OPLIA_IDENTITY_AD_START_TLS", "").strip().lower() in ("1", "true", "yes", "on")
+    if url.startswith("ldap://") and not start_tls:
+        raise SettingsError("LDAP URL: a plaintext ldap:// bind is refused; use ldaps:// or turn on StartTLS")
+
+
+def _cross_vault(env: dict[str, str], dev: bool) -> None:
+    addr = env.get("OPLIA_VAULT_ADDR", "")
+    insecure = env.get("OPLIA_VAULT_ALLOW_INSECURE_HTTP", "").strip().lower() in ("1", "true", "yes", "on")
+    if addr.startswith("http://") and not insecure:
+        raise SettingsError("Vault address: http:// also needs OPLIA_VAULT_ALLOW_INSECURE_HTTP=true "
+                            "(local development only); use https://")
+
+
 # ---------------------------------------------------------------------------------------------- catalog
 @dataclass(frozen=True)
 class FieldSpec:
@@ -73,6 +236,7 @@ class FieldSpec:
     kind: Kind = "text"
     options: tuple[str, ...] = ()
     help: str = ""
+    check: Check | None = None    # per value (per entry of a list); None = only the kind's own rules
 
 
 @dataclass(frozen=True)
@@ -83,74 +247,102 @@ class IntegrationSpec:
     # (env var holding the secret NAME, default name). Secret names themselves are not editable here.
     secret_names: tuple[tuple[str, str], ...] = ()
     note: str = ""
+    # rules across fields, on the candidate effective environment
+    cross: Callable[[dict[str, str], bool], None] | None = None
 
 
 _ALERT_CHANNELS = FieldSpec("OPLIA_AIOPS_CHANNELS", "Alert channels (pagerduty, slack)", "list",
                             help="Which channels alerting sends to. Alerting is active only when OPLIA_AIOPS_"
-                                 "CLUSTER_NAME or the DR stream is set.")
+                                 "CLUSTER_NAME or the DR stream is set.",
+                            check=check_choice_list("Alert channels", ("pagerduty", "slack")))
+_VAULT_PATH = "1-128 letters, digits, '_', '.' or '-' per path segment, no '.' or '..' segments"
 
 CATALOG: dict[str, IntegrationSpec] = {s.name: s for s in [
     IntegrationSpec("aws", "cloud", (
-        FieldSpec("OPLIA_FINOPS_AWS_REGIONS", "AWS regions", "list", help="One per line, e.g. ap-south-1"),),
+        FieldSpec("OPLIA_FINOPS_AWS_REGIONS", "AWS regions", "list", help="One per line, e.g. ap-south-1",
+                  check=check_aws_region),),
         note="Credentials come from the workload identity (IRSA) or the standard AWS credential chain."),
     IntegrationSpec("azure", "cloud", (
-        FieldSpec("OPLIA_FINOPS_AZURE_SUBSCRIPTIONS", "Azure subscription IDs", "list"),),
+        FieldSpec("OPLIA_FINOPS_AZURE_SUBSCRIPTIONS", "Azure subscription IDs", "list",
+                  help="One subscription ID (GUID) per line", check=check_guid("Azure subscription IDs")),),
         note="Credentials come from workload identity / DefaultAzureCredential."),
     IntegrationSpec("gcp", "cloud", (
         FieldSpec("OPLIA_FINOPS_GCP_SCOPES", "GCP inventory scopes", "list",
-                  help="projects/<id>, folders/<n> or organizations/<n>"),
-        FieldSpec("OPLIA_FINOPS_GCP_PROJECTS", "GCP projects (idle-disk detection)", "list")),
+                  help="projects/<id>, folders/<n> or organizations/<n>",
+                  check=check_regex("GCP inventory scopes", _GCP_SCOPE_RE,
+                                    "projects/<project-id>, folders/<number> or organizations/<number>")),
+        FieldSpec("OPLIA_FINOPS_GCP_PROJECTS", "GCP projects (idle-disk detection)", "list",
+                  check=check_regex("GCP projects", _GCP_PROJECT_RE,
+                                    "a project ID: 6-30 lowercase letters, digits or hyphens, starting with a "
+                                    "letter"))),
         note="Credentials come from workload identity / Application Default Credentials."),
-    IntegrationSpec("ibm", "cloud", (FieldSpec("OPLIA_FINOPS_IBM_ACCOUNT_ID", "IBM Cloud account ID"),),
+    IntegrationSpec("ibm", "cloud", (FieldSpec(
+        "OPLIA_FINOPS_IBM_ACCOUNT_ID", "IBM Cloud account ID",
+        check=check_regex("IBM Cloud account ID", _IBM_ACCOUNT_RE, "letters, digits, '_' and '-' only")),),
                     (("OPLIA_FINOPS_IBM_API_KEY_SECRET", "ibm_cloud_api_key"),)),
     IntegrationSpec("github", "cicd", (
-        FieldSpec("OPLIA_CICD__GITHUB_API_URL", "GitHub API URL", "url"),
-        FieldSpec("OPLIA_CICD__GITHUB_REPOSITORY", "Repository (owner/repo)"),
-        FieldSpec("OPLIA_CICD__GITHUB_EVENT_TYPE", "Remediation event type"),
-        FieldSpec("OPLIA_CICD__GITHUB_DESTROY_EVENT_TYPE", "TTL destroy event type")),
-        (("OPLIA_CICD__GITHUB_TOKEN_SECRET", "github_dispatch_token"),)),
+        FieldSpec("OPLIA_CICD__GITHUB_API_URL", "GitHub API URL", "url", check=check_url("GitHub API URL")),
+        FieldSpec("OPLIA_CICD__GITHUB_REPOSITORY", "Repository (owner/repo)", check=_check_github_repo),
+        FieldSpec("OPLIA_CICD__GITHUB_EVENT_TYPE", "Remediation event type",
+                  check=_check_github_event("Remediation event type")),
+        FieldSpec("OPLIA_CICD__GITHUB_DESTROY_EVENT_TYPE", "TTL destroy event type",
+                  check=_check_github_event("TTL destroy event type"))),
+        (("OPLIA_CICD__GITHUB_TOKEN_SECRET", "github_dispatch_token"),), cross=_cross_github),
     IntegrationSpec("gitlab", "cicd", (
-        FieldSpec("OPLIA_CICD__GITLAB_URL", "GitLab URL", "url"),
-        FieldSpec("OPLIA_CICD__GITLAB_PROJECT_ID", "Project ID"),
-        FieldSpec("OPLIA_CICD__GITLAB_REF", "Branch (ref)")),
+        FieldSpec("OPLIA_CICD__GITLAB_URL", "GitLab URL", "url", check=check_url("GitLab URL")),
+        FieldSpec("OPLIA_CICD__GITLAB_PROJECT_ID", "Project ID", check=_check_gitlab_project),
+        FieldSpec("OPLIA_CICD__GITLAB_REF", "Branch (ref)", check=_check_gitlab_ref)),
         (("OPLIA_CICD__GITLAB_TRIGGER_TOKEN_SECRET", "gitlab_trigger_token"),)),
     IntegrationSpec("jenkins", "cicd", (
-        FieldSpec("OPLIA_CICD__JENKINS_URL", "Jenkins URL", "url"),
-        FieldSpec("OPLIA_CICD__JENKINS_JOB", "Job path", help="Folder path allowed, e.g. infra/force-remediate")),
+        FieldSpec("OPLIA_CICD__JENKINS_URL", "Jenkins URL", "url", check=check_url("Jenkins URL")),
+        FieldSpec("OPLIA_CICD__JENKINS_JOB", "Job path", help="Folder path allowed, e.g. infra/force-remediate",
+                  check=_check_jenkins_job)),
         (("OPLIA_CICD__JENKINS_USER_SECRET", "jenkins_user"),
          ("OPLIA_CICD__JENKINS_API_TOKEN_SECRET", "jenkins_api_token"))),
     IntegrationSpec("entra-id", "identity", (
-        FieldSpec("OPLIA_IDENTITY_ENTRA_TENANT_ID", "Tenant ID"),
-        FieldSpec("OPLIA_IDENTITY_ENTRA_CLIENT_ID", "Client (application) ID")),
+        FieldSpec("OPLIA_IDENTITY_ENTRA_TENANT_ID", "Tenant ID", check=check_guid("Tenant ID")),
+        FieldSpec("OPLIA_IDENTITY_ENTRA_CLIENT_ID", "Client (application) ID",
+                  check=check_guid("Client (application) ID"))),
         (("OPLIA_IDENTITY_ENTRA_CLIENT_SECRET_NAME", "entra_client_secret"),)),
-    IntegrationSpec("okta", "identity", (FieldSpec("OPLIA_IDENTITY_OKTA_ORG_URL", "Okta org URL", "url"),),
+    IntegrationSpec("okta", "identity", (FieldSpec(
+        "OPLIA_IDENTITY_OKTA_ORG_URL", "Okta org URL", "url",
+        check=check_url("Okta org URL", path_allowed=False)),),
                     (("OPLIA_IDENTITY_OKTA_TOKEN_SECRET_NAME", "okta_api_token"),)),
     IntegrationSpec("active-directory", "identity", (
-        FieldSpec("OPLIA_IDENTITY_AD_URL", "LDAP URL", "url", help="ldaps://dc.example.com:636"),
-        FieldSpec("OPLIA_IDENTITY_AD_BIND_DN", "Bind DN"),
-        FieldSpec("OPLIA_IDENTITY_AD_BASE_DN", "Base DN"),
+        FieldSpec("OPLIA_IDENTITY_AD_URL", "LDAP URL", "url", help="ldaps://dc.example.com:636",
+                  check=check_url("LDAP URL", schemes=("ldaps", "ldap"), path_allowed=False)),
+        FieldSpec("OPLIA_IDENTITY_AD_BIND_DN", "Bind DN", check=_check_dn("Bind DN")),
+        FieldSpec("OPLIA_IDENTITY_AD_BASE_DN", "Base DN", check=_check_dn("Base DN")),
         FieldSpec("OPLIA_IDENTITY_AD_START_TLS", "Use StartTLS (for ldap://)", "bool")),
-        (("OPLIA_IDENTITY_AD_PASSWORD_SECRET_NAME", "ad_bind_password"),)),
+        (("OPLIA_IDENTITY_AD_PASSWORD_SECRET_NAME", "ad_bind_password"),), cross=_cross_ad),
     IntegrationSpec("slack", "alerting", (_ALERT_CHANNELS,),
                     (("OPLIA_AIOPS_SLACK_WEBHOOK_SECRET", "slack_webhook_url"),)),
     IntegrationSpec("pagerduty", "alerting", (
-        _ALERT_CHANNELS, FieldSpec("OPLIA_AIOPS_PAGERDUTY_EVENTS_URL", "Events API URL", "url")),
+        _ALERT_CHANNELS, FieldSpec("OPLIA_AIOPS_PAGERDUTY_EVENTS_URL", "Events API URL", "url",
+                                   check=check_url("Events API URL"))),
         (("OPLIA_AIOPS_PAGERDUTY_ROUTING_KEY_SECRET", "pagerduty_routing_key"),)),
     IntegrationSpec("siem", "alerting", (
-        FieldSpec("OPLIA_SOAR_SIEM_ENDPOINT", "SIEM endpoint", "url"),
+        FieldSpec("OPLIA_SOAR_SIEM_ENDPOINT", "SIEM endpoint", "url", check=check_url("SIEM endpoint")),
         FieldSpec("OPLIA_SOAR_SIEM_FORMAT", "Format", "choice", ("generic", "splunk_hec"))),
         (("OPLIA_SOAR_SIEM_TOKEN_SECRET", "siem_token"),)),
     IntegrationSpec("vault", "secrets", (
         FieldSpec("OPLIA_SECRET_PROVIDER", "Secret provider", "choice", ("env", "vault"),
                   help="prod refuses anything but vault"),
-        FieldSpec("OPLIA_VAULT_ADDR", "Vault address", "url"),
-        FieldSpec("OPLIA_VAULT_NAMESPACE", "Namespace (Enterprise / HCP)"),
+        FieldSpec("OPLIA_VAULT_ADDR", "Vault address", "url",
+                  check=check_url("Vault address", dev_http_loopback=True, path_allowed=False)),
+        FieldSpec("OPLIA_VAULT_NAMESPACE", "Namespace (Enterprise / HCP)",
+                  check=check_regex("Namespace", _VAULT_PATH_RE, _VAULT_PATH)),
         FieldSpec("OPLIA_VAULT_AUTH_METHOD", "Auth method", "choice", ("kubernetes", "approle")),
-        FieldSpec("OPLIA_VAULT_KUBERNETES_MOUNT", "Kubernetes auth mount"),
-        FieldSpec("OPLIA_VAULT_KUBERNETES_ROLE", "Kubernetes auth role"),
-        FieldSpec("OPLIA_VAULT_APPROLE_MOUNT", "AppRole mount"),
-        FieldSpec("OPLIA_VAULT_KV_MOUNT", "KV v2 mount")),
-        note="The KV prefix (coc) and field are fixed: changing them would move every secret path."),
+        FieldSpec("OPLIA_VAULT_KUBERNETES_MOUNT", "Kubernetes auth mount",
+                  check=check_regex("Kubernetes auth mount", _VAULT_PATH_RE, _VAULT_PATH)),
+        FieldSpec("OPLIA_VAULT_KUBERNETES_ROLE", "Kubernetes auth role",
+                  check=check_regex("Kubernetes auth role", _VAULT_PATH_RE, _VAULT_PATH)),
+        FieldSpec("OPLIA_VAULT_APPROLE_MOUNT", "AppRole mount",
+                  check=check_regex("AppRole mount", _VAULT_PATH_RE, _VAULT_PATH)),
+        FieldSpec("OPLIA_VAULT_KV_MOUNT", "KV v2 mount",
+                  check=check_regex("KV v2 mount", _VAULT_PATH_RE, _VAULT_PATH))),
+        note="The KV prefix (coc) and field are fixed: changing them would move every secret path.",
+        cross=_cross_vault),
     IntegrationSpec("databases", "databases", (
         FieldSpec("OPLIA_DATABASES", "Databases (JSON list)", "json",
                   help="Same format as OPLIA_DATABASES; each entry names its DSN secret in dsn_secret"),),
@@ -244,6 +436,11 @@ def _encode(spec: FieldSpec, value: Any, *, dev: bool) -> str:
         items = [text(v, spec.label) for v in value]
         if any(not i for i in items):
             raise SettingsError(f"{spec.label}: empty entries are not allowed")
+        if len(set(items)) != len(items):
+            raise SettingsError(f"{spec.label}: duplicate entries")
+        if spec.check is not None:
+            for i in items:
+                spec.check(i, dev)
         return json.dumps(items)
     if spec.kind == "json":
         encoded = json.dumps(value, separators=(",", ":"))
@@ -253,11 +450,31 @@ def _encode(spec: FieldSpec, value: Any, *, dev: bool) -> str:
     v = text(value, spec.label)
     if spec.kind == "choice" and v not in spec.options:
         raise SettingsError(f"{spec.label}: must be one of {', '.join(spec.options)}")
-    if spec.kind == "url" and v:
-        schemes = ("https://", "ldaps://") + (("http://", "ldap://") if dev else ())
-        if not v.startswith(schemes):
-            raise SettingsError(f"{spec.label}: must start with {' or '.join(schemes)}")
+    if spec.kind == "url" and spec.check is None:  # every url field has a check; refuse rather than accept
+        raise SettingsError(f"{spec.label}: no URL rule is defined for this field")
+    if v and spec.check is not None:  # an empty text value means "not set"; the drivers treat it the same way
+        spec.check(v, dev)
     return v
+
+
+def revalidate_encoded(spec: FieldSpec, raw: str, dev: bool) -> None:
+    """Check a value as stored in a proposal payload (the encoded environment string) with the same rules.
+
+    Used when an approved proposal executes, so a value accepted before these rules existed, or tampered
+    with, is refused and nothing is changed."""
+    if spec.kind in ("list", "json"):
+        try:
+            decoded = json.loads(raw)
+        except json.JSONDecodeError:
+            raise SettingsError(f"{spec.label}: stored value is not valid JSON") from None
+    elif spec.kind == "bool":
+        if raw not in ("true", "false"):
+            raise SettingsError(f"{spec.label}: stored value must be true or false")
+        decoded = raw == "true"
+    else:
+        decoded = raw
+    if _encode(spec, decoded, dev=dev) != raw:
+        raise SettingsError(f"{spec.label}: stored value is not in canonical form")
 
 
 def _decode(spec: FieldSpec, raw: str | None) -> Any:
@@ -428,7 +645,10 @@ class IntegrationSettingsService:
             raise SettingsError("nothing to change")
         if secrets and self._vault is None:
             raise SettingsError(self.vault_note())
-        _validate_configuration(self._candidate_env(values))
+        candidate = self._candidate_env(values)
+        if spec.cross is not None:
+            spec.cross(candidate, self._dev)
+        _validate_configuration(candidate)
         return ParsedChange(name, values, secrets, reason.strip())
 
     def _candidate_env(self, values: dict[str, str | None]) -> dict[str, str]:
@@ -526,8 +746,23 @@ class IntegrationSettingsService:
         if not set(sets) | set(unsets) <= keys:
             raise SettingsError("payload names a setting that is not editable for this integration")
         values: dict[str, str | None] = {**sets, **{k: None for k in unsets}}
-        # validated again: other settings may have changed since the proposal was made
-        _validate_configuration(self._candidate_env(values))
+        # validated again before anything is written: the rules may be newer than the proposal, and other
+        # settings may have changed since it was made. A refusal here changes nothing.
+        fields = {f.env: f for f in CATALOG[name].fields}
+        for k, raw in sets.items():
+            if not isinstance(raw, str):
+                raise SettingsError(f"{fields[k].label}: stored value must be text; nothing was changed")
+            try:
+                revalidate_encoded(fields[k], raw, self._dev)
+            except SettingsError as exc:
+                raise SettingsError(f"{exc}; nothing was changed") from None
+        candidate = self._candidate_env(values)
+        try:
+            if CATALOG[name].cross is not None:
+                CATALOG[name].cross(candidate, self._dev)  # type: ignore[misc]
+            _validate_configuration(candidate)
+        except SettingsError as exc:
+            raise SettingsError(f"{exc}; nothing was changed") from None
         change_id = payload["change_id"]
         secret_names: list[str] = payload.get("secret_names") or []
         written: list[dict[str, Any]] = []

@@ -367,6 +367,14 @@ four-eyes approval, kill switch and the hash-chained audit log apply as for ever
   Vault KV prefix (`coc`) and field, and the secret *names*.
 * **Validation:** every change is checked by building all settings objects from the resulting
   configuration (and `assert_production_safe` in prod) when proposed and again when executed.
+  Each field also has its own rule, applied before a proposal is created and again at execute (a
+  refusal at execute fails the proposal and changes nothing): AWS regions must be in the installed
+  botocore partition data (no hard-coded list), Azure subscription and Entra IDs must be GUIDs, GCP
+  scopes/projects must use Google's project-ID format, URLs must be `https://` with a host and no
+  credentials (Vault: plain `http://` only for localhost on a dev control plane, with
+  `OPLIA_VAULT_ALLOW_INSECURE_HTTP`; AD: `ldaps://`, or `ldap://` only with StartTLS), and the
+  GitHub/GitLab/Jenkins/AD/Vault values use the same rules as the drivers that consume them. List
+  entries may not repeat; GitHub's two event types must differ.
 * **Secrets:** write-only; Vault only. Staged at `secret/data/coc/_pending/<change-id>/<name>` when proposed,
   copied to `secret/data/coc/<name>` when the approved proposal executes, then the staged copy is destroyed
   (all versions). Staged values of rejected, expired, failed or dry-run proposals are destroyed on the next

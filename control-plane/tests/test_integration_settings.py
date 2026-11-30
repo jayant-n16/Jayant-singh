@@ -358,3 +358,132 @@ def test_real_vault_staging_apply_and_policy(bao, gate, session_factory, tmp_pat
         VaultClient(w).write_kv("coc/siem_token", {"value": "x"})
     assert ei.value.status == 403
     assert SECRET not in everything_stored(session_factory)
+
+
+# ------------------------------------------------------------------ per-field validation (east-us bug)
+INVALID = [
+    ("aws", "OPLIA_FINOPS_AWS_REGIONS", ["east-us"], "'east-us' is not an AWS region"),
+    ("aws", "OPLIA_FINOPS_AWS_REGIONS", ["aws-global"], "is not an AWS region"),
+    ("aws", "OPLIA_FINOPS_AWS_REGIONS", ["us-east-1", "us-east-1"], "duplicate entries"),
+    ("azure", "OPLIA_FINOPS_AZURE_SUBSCRIPTIONS", ["my-subscription"], "is not a GUID"),
+    ("gcp", "OPLIA_FINOPS_GCP_SCOPES", ["project/abc-123"], "projects/<project-id>"),
+    ("gcp", "OPLIA_FINOPS_GCP_PROJECTS", ["Bad_Project"], "a project ID"),
+    ("ibm", "OPLIA_FINOPS_IBM_ACCOUNT_ID", "acct/../x", "letters, digits"),
+    ("github", "OPLIA_CICD__GITHUB_API_URL", "http://api.github.com", "must start with https://"),
+    ("github", "OPLIA_CICD__GITHUB_API_URL", "https://user:pw@api.github.com", "user name or password"),
+    ("github", "OPLIA_CICD__GITHUB_REPOSITORY", "just-a-name", "must be 'owner/repo'"),
+    ("github", "OPLIA_CICD__GITHUB_EVENT_TYPE", "has spaces", "1-100 letters"),
+    ("gitlab", "OPLIA_CICD__GITLAB_PROJECT_ID", "proj ect", "numeric or 'group/project'"),
+    ("gitlab", "OPLIA_CICD__GITLAB_REF", "main..evil", "without '..'"),
+    ("jenkins", "OPLIA_CICD__JENKINS_URL", "jenkins.example.com", "must start with https://"),
+    ("jenkins", "OPLIA_CICD__JENKINS_JOB", "infra/../x", "invalid jenkins job segment"),
+    ("entra-id", "OPLIA_IDENTITY_ENTRA_TENANT_ID", "contoso.onmicrosoft.com", "is not a GUID"),
+    ("okta", "OPLIA_IDENTITY_OKTA_ORG_URL", "https://acme.okta.com/app", "without a path"),
+    ("active-directory", "OPLIA_IDENTITY_AD_URL", "https://dc.example.com", "must start with ldaps://"),
+    ("active-directory", "OPLIA_IDENTITY_AD_BIND_DN", "svc-oplia", "distinguished name"),
+    ("pagerduty", "OPLIA_AIOPS_CHANNELS", ["teams"], "must be one of pagerduty, slack"),
+    ("siem", "OPLIA_SOAR_SIEM_ENDPOINT", "https://siem.example.com/#x", "fragment"),
+    ("vault", "OPLIA_VAULT_ADDR", "http://vault.corp:8200", "http only for localhost"),
+    ("vault", "OPLIA_VAULT_KV_MOUNT", "../secret", "per path segment"),
+]
+
+
+@pytest.mark.parametrize(("name", "key", "value", "msg"), INVALID, ids=[f"{c[0]}-{c[1]}-{c[2]}" for c in INVALID])
+def test_each_field_is_validated_before_a_proposal_exists(gate, session_factory, name, key, value, msg):
+    _, client = make(gate, session_factory, StaticSecretProvider({}))
+    r = client.post(f"/settings/integrations/{name}", headers=ALICE,
+                    json={"values": {key: value}, "reason": "a valid reason for the change"})
+    assert r.status_code == 422, r.text
+    assert msg in r.json()["detail"]
+    assert gate.list(None, 10) == []  # nothing proposed
+
+
+VALID = [
+    ("aws", {"OPLIA_FINOPS_AWS_REGIONS": ["us-east-1", "ap-south-1", "eu-west-2"]}),
+    ("azure", {"OPLIA_FINOPS_AZURE_SUBSCRIPTIONS": ["0b1f6471-1bf0-4dda-aec3-111122223333"]}),
+    ("gcp", {"OPLIA_FINOPS_GCP_SCOPES": ["projects/acme-prod-01", "folders/123456", "organizations/987"],
+             "OPLIA_FINOPS_GCP_PROJECTS": ["acme-prod-01"]}),
+    ("gitlab", {"OPLIA_CICD__GITLAB_URL": "https://gitlab.example.com",
+                "OPLIA_CICD__GITLAB_PROJECT_ID": "infra/landing", "OPLIA_CICD__GITLAB_REF": "release/2026.11"}),
+    ("jenkins", {"OPLIA_CICD__JENKINS_URL": "https://ci.example.com/jenkins",
+                 "OPLIA_CICD__JENKINS_JOB": "infra/force"}),
+    ("okta", {"OPLIA_IDENTITY_OKTA_ORG_URL": "https://acme.okta.com"}),
+    ("active-directory", {"OPLIA_IDENTITY_AD_URL": "ldap://dc.example.com:389", "OPLIA_IDENTITY_AD_START_TLS": True,
+                          "OPLIA_IDENTITY_AD_BIND_DN": "CN=svc,OU=Service,DC=example,DC=com"}),
+    ("vault", {"OPLIA_VAULT_KUBERNETES_MOUNT": "kubernetes-aws", "OPLIA_VAULT_KV_MOUNT": "secret"}),
+]
+
+
+@pytest.mark.parametrize(("name", "values"), VALID, ids=[c[0] for c in VALID])
+def test_valid_values_are_proposed(gate, session_factory, name, values):
+    _, client = make(gate, session_factory, StaticSecretProvider({}))
+    r = client.post(f"/settings/integrations/{name}", headers=ALICE,
+                    json={"values": values, "reason": "a valid reason for the change"})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "PENDING"
+
+
+def test_rules_across_fields(gate, session_factory, monkeypatch):
+    _, client = make(gate, session_factory, StaticSecretProvider({}))
+
+    def post(name, values):
+        return client.post(f"/settings/integrations/{name}", headers=ALICE,
+                           json={"values": values, "reason": "a valid reason for the change"})
+
+    r = post("github", {"OPLIA_CICD__GITHUB_EVENT_TYPE": "same", "OPLIA_CICD__GITHUB_DESTROY_EVENT_TYPE": "same"})
+    assert r.status_code == 422 and "must differ" in r.json()["detail"]
+    r = post("active-directory", {"OPLIA_IDENTITY_AD_URL": "ldap://dc.example.com"})
+    assert r.status_code == 422 and "plaintext ldap:// bind is refused" in r.json()["detail"]
+    r = post("vault", {"OPLIA_VAULT_ADDR": "http://127.0.0.1:8200"})
+    assert r.status_code == 422 and "OPLIA_VAULT_ALLOW_INSECURE_HTTP" in r.json()["detail"]
+    monkeypatch.setenv("OPLIA_VAULT_ALLOW_INSECURE_HTTP", "true")
+    assert post("vault", {"OPLIA_VAULT_ADDR": "http://127.0.0.1:8200"}).status_code == 200
+    assert len(gate.list(None, 10)) == 1
+
+
+def test_plain_http_is_only_for_localhost_on_dev():
+    vault_addr = isettings.CATALOG["vault"].fields[1]
+    assert isettings._encode(vault_addr, "http://localhost:8200", dev=True) == "http://localhost:8200"
+    with pytest.raises(isettings.SettingsError, match="http only for localhost"):
+        isettings._encode(vault_addr, "http://localhost:8200", dev=False)
+    with pytest.raises(isettings.SettingsError, match="http only for localhost"):
+        isettings._encode(vault_addr, "http://10.0.0.5:8200", dev=True)
+    github = isettings.CATALOG["github"].fields[0]  # the GitHub driver refuses http on every environment
+    with pytest.raises(isettings.SettingsError, match="must start with https://"):
+        isettings._encode(github, "http://localhost:8080", dev=True)
+
+
+def test_aws_regions_come_from_the_installed_sdk():
+    from botocore.loaders import create_loader
+
+    regions = isettings._aws_regions()
+    data = create_loader().load_data("partitions")
+    assert {"us-east-1", "ap-south-1"} <= regions
+    assert regions <= {r for p in data["partitions"] for r in p["regions"]}
+    assert not any(r.endswith("-global") for r in regions)
+
+
+def test_already_pending_bad_proposal_fails_at_execute_and_changes_nothing(gate, session_factory, monkeypatch):
+    """A proposal made before the field rules existed (like the real one with "east-us") is refused at execute."""
+    monkeypatch.setenv("OPLIA_FINOPS_AWS_REGIONS", '["ap-south-1"]')
+    _, client = make(gate, session_factory, StaticSecretProvider({}))
+    p = gate.propose(action_type=ACTION_INTEGRATION_SETTINGS, target="integration aws",
+                     payload={"integration": "aws", "change_id": "12ef312e-5073-41a2-ab4a-3a97ecc96ab4",
+                              "requested_by": "carol", "set": {"OPLIA_FINOPS_AWS_REGIONS": '["east-us"]'},
+                              "unset": [], "secret_names": []},
+                     reason="Integration settings (aws): region change", requested_by="carol")
+    assert client.post(f"/proposals/{p.id}/approve", headers=DAVE, json={}).status_code == 200
+    done = client.post(f"/proposals/{p.id}/execute", headers=BOB).json()
+    assert done["status"] == "FAILED", done
+    err = json.dumps(done["result"])
+    assert "'east-us' is not an AWS region" in err and "nothing was changed" in err
+    assert os.environ["OPLIA_FINOPS_AWS_REGIONS"] == '["ap-south-1"]'
+    with session_factory() as s:
+        assert s.execute(select(IntegrationSettingRow)).scalars().all() == []
+    # a tampered, non-canonical value is refused too
+    p2 = gate.propose(action_type=ACTION_INTEGRATION_SETTINGS, target="integration github",
+                      payload={"integration": "github", "change_id": "c2", "requested_by": "carol",
+                               "set": {"OPLIA_CICD__GITHUB_REPOSITORY": "  acme/infra"}, "unset": [],
+                               "secret_names": []}, reason="tampered payload", requested_by="carol")
+    client.post(f"/proposals/{p2.id}/approve", headers=DAVE, json={})
+    assert client.post(f"/proposals/{p2.id}/execute", headers=BOB).json()["status"] == "FAILED"
