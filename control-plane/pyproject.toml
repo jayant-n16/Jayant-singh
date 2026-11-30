@@ -20,7 +20,7 @@ dependencies = [
   "boto3>=1.34",
   "azure-identity>=1.16",
   "azure-mgmt-network>=25.3",
-  "azure-mgmt-resource>=23.0",
+  "azure-mgmt-resource>=26.0",
   "azure-mgmt-compute>=33.0",
   "azure-mgmt-trafficmanager==2.0.0",
   "kubernetes>=29.0",

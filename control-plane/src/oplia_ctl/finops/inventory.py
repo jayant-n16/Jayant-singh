@@ -160,7 +160,7 @@ AZURE_TYPES: dict[str, Category] = {
 
 def _azure_resource_client(subscription: str) -> Any:
     from azure.identity import DefaultAzureCredential
-    from azure.mgmt.resource import ResourceManagementClient
+    from azure.mgmt.resource.resources import ResourceManagementClient
 
     return ResourceManagementClient(DefaultAzureCredential(), subscription)
 
