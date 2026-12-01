@@ -261,7 +261,7 @@ test("discovered cloud database: connect AWS, see the RDS database, Connect, tes
 
   await page.getByRole("link", { name: "Databases", exact: true }).click();
   await expect(page).toHaveURL(/\/databases/);
-  const row = page.getByRole("row", { name: /orders-pg/ });
+  const row = page.getByRole("region", { name: "Databases", exact: true }).getByRole("row", { name: /orders-pg/ });
   await expect(row).toBeVisible();
   await row.getByRole("button", { name: "Check now" }).click();
   await expect(row.getByText("CONNECTED")).toBeVisible();
