@@ -106,7 +106,7 @@ server `configurations/read` used for `wal_level`). No data-plane access is used
 
    ```bash
    . ~/oplia-env.sh && cd ~/Jayant-singh/control-plane && . .venv/bin/activate
-   pip install -e ".[dev,postgres,dr]"
+   CASS_DRIVER_NO_CYTHON=1 pip install -e ".[dev,postgres,gcp,ad,dr,targets]"   # the same extras as CI
    pkill -f "uvicorn oplia_ctl"; nohup uvicorn oplia_ctl.main:app --host 127.0.0.1 --port 8080 > ~/api.log 2>&1 &
    ```
 

@@ -18,6 +18,7 @@ Bootstrap (stated on the screen)
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections.abc import Callable
 from typing import Any
@@ -229,13 +230,50 @@ class ConnectService:
     def _env(self) -> dict[str, str]:
         return self._settings.effective_env()
 
-    def _write_secrets(self, values: dict[str, str]) -> list[dict[str, str]]:
+    def _save_with_secrets(self, values: dict[str, str], apply: Callable[[], object], *, actor: str,
+                           connection: str) -> list[dict[str, str]]:
+        """Write ``values`` to the secret store, then run ``apply`` (the settings save) - all or nothing.
+
+        If a secret write or ``apply`` fails, every secret written by this call is put back: a secret that
+        existed gets its previous value again (as a new version), a new one is deleted. The failure is
+        audited with secret NAMES only, then re-raised. Without this a failed settings save left a secret in
+        the store that nothing referenced and no audit entry said why."""
+        if not values:
+            apply()
+            return []
         store = self.store
         if store is None:
             raise ConnectError(self.store_note())
-        written = []
-        for n, v in values.items():
-            written.append({"name": n, "version": store.put(n, v), "location": store.location_of(n)})
+        previous = {n: self._stored(n) for n in values}
+        written: list[dict[str, str]] = []
+        try:
+            for n, v in values.items():
+                written.append({"name": n, "version": store.put(n, v), "location": store.location_of(n)})
+            apply()
+        except Exception as exc:
+            restored: list[str] = []
+            deleted: list[str] = []
+            rollback_failed: list[dict[str, str]] = []
+            for w in reversed(written):
+                name = w["name"]
+                try:
+                    old_value = previous[name]
+                    if old_value is not None:
+                        store.put(name, old_value)
+                        restored.append(name)
+                    else:
+                        store.delete(name)
+                        deleted.append(name)
+                except Exception as rexc:  # report it; the original error is the one raised
+                    rollback_failed.append({"name": name, "error": type(rexc).__name__})
+            with contextlib.suppress(Exception):  # the audit store may be what failed: never mask the original error
+                self._audit(actor, "connect_save_failed", {
+                    "connection": connection, "error": type(exc).__name__,
+                    "secrets_written": [w["name"] for w in written], "secrets_restored": restored,
+                    "secrets_deleted": deleted, "rollback_failed": rollback_failed})
+            raise
+        finally:
+            previous.clear()
         return written
 
     def store_note(self) -> str:
@@ -343,12 +381,12 @@ class ConnectService:
             change = self._settings.parse_direct(name, body)
         except SettingsError as exc:
             raise ConnectError(str(exc)) from None
-        written: list[dict[str, str]] = []
-        try:
-            if change.secrets:
-                written = self._write_secrets(change.secrets)
+        def apply() -> None:
             if change.values:
                 self._settings.apply_direct(name, change.values, actor=actor)
+
+        try:
+            written = self._save_with_secrets(change.secrets, apply, actor=actor, connection=f"settings:{name}")
         finally:
             change.secrets.clear()
         self._audit(actor, "settings_saved", {
@@ -399,14 +437,15 @@ class ConnectService:
         auth, regions, key_id, key = self._aws_input(body)
         encoded = self._settings.encode_values(
             "aws", {"OPLIA_FINOPS_AWS_REGIONS": regions or None, "OPLIA_AWS_AUTH": auth})
-        written: list[dict[str, str]] = []
+        secrets: dict[str, str] = {}
         if auth == "access_key":
             if key_id:
-                written = self._write_secrets({AWS_KEY_ID_SECRET: key_id, AWS_SECRET_KEY_SECRET: key})
+                secrets = {AWS_KEY_ID_SECRET: key_id, AWS_SECRET_KEY_SECRET: key}
             elif not (self._present(AWS_KEY_ID_SECRET) and self._present(AWS_SECRET_KEY_SECRET)):
                 raise ConnectError("No access key is saved yet: enter the access key ID and secret access key"
                                    + (f". {self.store_note()}" if self.store is None else ""))
-        self._settings.apply_direct("aws", encoded, actor=actor)
+        written = self._save_with_secrets(
+            secrets, lambda: self._settings.apply_direct("aws", encoded, actor=actor), actor=actor, connection="aws")
         activate_cloud_credentials(self._secrets)
         self._audit(actor, "connect_saved", {"connection": "aws", "auth": auth, "regions": regions,
                                              "secrets": [{"name": w["name"], "version": w["version"]}
@@ -467,14 +506,16 @@ class ConnectService:
         encoded = self._settings.encode_values("azure", {
             "OPLIA_AZURE_AUTH": auth, "OPLIA_FINOPS_AZURE_SUBSCRIPTIONS": subs or None,
             "OPLIA_AZURE_TENANT_ID": tenant or None, "OPLIA_AZURE_CLIENT_ID": client or None})
-        written: list[dict[str, str]] = []
+        secrets: dict[str, str] = {}
         if auth == "service_principal":
             if secret:
-                written = self._write_secrets({AZURE_CLIENT_SECRET: secret})
+                secrets = {AZURE_CLIENT_SECRET: secret}
             elif not self._present(AZURE_CLIENT_SECRET):
                 raise ConnectError("No client secret is saved yet: enter the client secret"
                                    + (f". {self.store_note()}" if self.store is None else ""))
-        self._settings.apply_direct("azure", encoded, actor=actor)
+        written = self._save_with_secrets(
+            secrets, lambda: self._settings.apply_direct("azure", encoded, actor=actor), actor=actor,
+            connection="azure")
         activate_cloud_credentials(self._secrets)
         self._audit(actor, "connect_saved", {"connection": "azure", "auth": auth, "tenant_id": tenant or None,
                                              "client_id": client or None, "subscriptions": subs,
@@ -565,18 +606,21 @@ class ConnectService:
         except ValueError as exc:   # ValidationError is a ValueError
             raise ConnectError(_spec_error(exc)) from None
         encoded = self._settings.encode_values("databases", {"OPLIA_DATABASES": new_list})
-        written: list[dict[str, str]] = []
+        secrets: dict[str, str] = {}
         if password or (old is not None and self.store is not None and self._present(secret)):
             if self.store is None:
                 raise ConnectError(f"{self.store_note()} For this database the variable is "
                                    f"OPLIA_SECRET_{secret.upper()} (format: "
                                    f"{self._dsn_for(entry, '<password>')}).")
-            written = self._write_secrets({secret: self._dsn_for(entry, self._password_for(entry, password))})
+            secrets = {secret: self._dsn_for(entry, self._password_for(entry, password))}
         elif not self._present(secret):
             raise ConnectError("Password: required" + (
                 f". {self.store_note()} For this database the variable is OPLIA_SECRET_{secret.upper()} "
                 f"(format: {self._dsn_for(entry, '<password>')})." if self.store is None else ""))
-        self._settings.apply_direct("databases", encoded, actor=actor)
+        written = self._save_with_secrets(
+            secrets, lambda: self._settings.apply_direct("databases", encoded, actor=actor), actor=actor,
+            connection=f"database:{name}")
+        secrets.clear()
         self._audit(actor, "connect_saved", {"connection": "database", "database": name,
                                              "engine": entry["engine"], "host": entry["connection"]["host"],
                                              "created": old is None,

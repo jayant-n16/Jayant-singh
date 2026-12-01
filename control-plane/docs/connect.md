@@ -122,6 +122,11 @@ private endpoint / firewall rule); a failed **Test** shows the driver's error.
 
 ## On a laptop (WSL)
 
+0. Install the control plane with the same extras as CI (the `ad` extra needs `libldap-dev libsasl2-dev`):
+   ```bash
+   cd ~/Jayant-singh/control-plane && . .venv/bin/activate
+   CASS_DRIVER_NO_CYTHON=1 pip install -e ".[dev,postgres,gcp,ad,dr,targets]"
+   ```
 1. Pick a store and log in once, e.g. AWS:
    ```bash
    aws configure            # a test user allowed the API actions above on coc/*

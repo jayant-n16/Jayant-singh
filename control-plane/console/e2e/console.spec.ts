@@ -261,6 +261,10 @@ test("discovered cloud database: connect AWS, see the RDS database, Connect, tes
 
   await page.getByRole("link", { name: "Databases", exact: true }).click();
   await expect(page).toHaveURL(/\/databases/);
+  // React Router commits the navigation in a transition: the URL changes before the Connect page (whose
+  // "Databases" card is also a region named "Databases") is unmounted. Wait until the Connect page is gone.
+  await expect(page.getByRole("heading", { level: 1, name: "Connect" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1, name: "Databases" })).toBeVisible();
   const row = page.getByRole("region", { name: "Databases", exact: true }).getByRole("row", { name: /orders-pg/ });
   await expect(row).toBeVisible();
   await row.getByRole("button", { name: "Check now" }).click();

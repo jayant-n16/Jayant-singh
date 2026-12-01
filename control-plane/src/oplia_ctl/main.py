@@ -59,9 +59,10 @@ from oplia_ctl.identity.jit import JitService, load_catalog
 from oplia_ctl.identity.sweep import ACTION_DISABLE_INACTIVE, DisableInactiveExecutor
 from oplia_ctl.integration_settings import (
     ACTION_INTEGRATION_SETTINGS,
-    IntegrationSettingsExecutor,
+    RETIRED_SETTINGS_MESSAGE,
     IntegrationSettingsService,
     apply_persisted_overrides,
+    destroy_staged_for,
 )
 from oplia_ctl.integrations import IntegrationRegistry, build_integrations
 from oplia_ctl.lifecycle.manager import ACTION_IAC_DESTROY
@@ -79,6 +80,7 @@ from oplia_ctl.replication.objects import ACTION_OBJECT_DELETE, ACTION_OBJECT_SY
 from oplia_ctl.replication.pipelines import KafkaConnect, PipelineExecutor
 from oplia_ctl.replication.stores import build_store
 from oplia_ctl.safety import Executor, SafetyGate
+from oplia_ctl.safety.retired import RetiredActionExecutor
 from oplia_ctl.secrets import build_secret_provider
 from oplia_ctl.soar.exporter import SOARExporter, SOARSettings
 from oplia_ctl.soar.siem import SIEMSink
@@ -220,7 +222,9 @@ def build(settings: Settings) -> FastAPI:
     settings_service = IntegrationSettingsService(
         make_session_factory(engine), environment=settings.environment, secrets=secrets, recheck=recheck,
         clock=gate.clock, on_applied=on_applied)
-    executors[ACTION_INTEGRATION_SETTINGS] = IntegrationSettingsExecutor(settings_service)
+    # settings.integration proposals are retired (settings are saved directly); one raised earlier ends FAILED
+    executors[ACTION_INTEGRATION_SETTINGS] = RetiredActionExecutor(
+        ACTION_INTEGRATION_SETTINGS, RETIRED_SETTINGS_MESSAGE, cleanup=destroy_staged_for(settings_service))
     connect = ConnectService(settings_service, secrets,
                              lambda actor, event, detail: gate.record_event(actor=actor, event=event, detail=detail),
                              discover=lambda: assessment.discover())
