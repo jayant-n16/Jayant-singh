@@ -127,10 +127,10 @@ to execute it, and run `oplia-dr-job-worker` in WSL to advance it.
 ## 9a. Integration settings in the console
 
 Sign in as **alice** (approver), open **Integrations** and press **Settings…** on a row (or
-**Database list…**). Change a value, give a reason and press **Propose change**. Then sign in as
-**carol** (another approver, also an operator) to approve and execute it; the proposal shows the
-integration's re-checked status. Values set this way take precedence over the `OPLIA_*` environment
-variables; restart the API and workers to make every process use them.
+**Database list…**). Change a value and press **Save**: it is saved at once (no proposal), the row's
+status is re-checked, and **Audit log** shows `settings_saved`. Operators (bob) can see the status but
+not change settings. Values set this way take precedence over the `OPLIA_*` environment variables; this
+API uses them at once, and workers use them after a restart.
 
 On the laptop secrets come from `OPLIA_SECRET_<NAME>` variables (there is no Vault), so the dialog has no
 secret fields and says so: put the secret in `~/oplia-env.sh` (e.g.

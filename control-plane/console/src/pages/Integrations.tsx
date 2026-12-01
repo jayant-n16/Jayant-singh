@@ -1,10 +1,9 @@
 import { useState } from "react";
-import { Link } from "react-router";
 
 import { ActionDialog, Badge, ErrorNote, Loading, PageHeader, TableWrap } from "../components/ui";
 import { fmtTime } from "../format";
 import { useResource, useSession } from "../session";
-import type { IntegrationSettings, IntegrationStatus, Proposal, SettingsCatalog } from "../types";
+import type { IntegrationSettings, IntegrationStatus, SettingsCatalog, SettingsSaved } from "../types";
 import { SettingsDialog } from "./IntegrationSettings";
 
 const CATEGORY: Record<string, string> = {
@@ -22,7 +21,7 @@ export default function Integrations() {
     [api, me.can.approve],
   );
   const [editing, setEditing] = useState<IntegrationSettings | null>(null);
-  const [proposed, setProposed] = useState<Proposal | null>(null);
+  const [saved, setSaved] = useState<SettingsSaved | null>(null);
   const settingsFor = (name: string) => catalog.data?.integrations.find((i) => i.name === name);
 
   return (
@@ -42,15 +41,15 @@ export default function Integrations() {
       {me.can.approve ? <ErrorNote error={catalog.error} /> : null}
       {catalog.data ? (
         <p className="muted small">
-          Approvers can change each integration&apos;s settings. Precedence: {catalog.data.precedence}.
-          {catalog.data.secrets_writable ? " Secrets are written only to Vault." : ` ${catalog.data.vault_note}`}
+          Approvers change each integration&apos;s settings with Settings…; a save applies at once and is recorded in the
+          audit log (no proposal). Precedence: {catalog.data.precedence}.
+          {catalog.data.secrets_writable ? ` Secrets are written only to ${catalog.data.secret_store}.` : ` ${catalog.data.vault_note}`}
         </p>
       ) : null}
-      {proposed ? (
+      {saved ? (
         <div className="note" role="status">
-          Settings change proposed for {String((proposed.payload as { integration?: string }).integration ?? "")}:{" "}
-          <Link to={`/proposals/${proposed.id}`}>open the proposal</Link>. Another approver must approve it and an operator
-          executes it; the proposal then shows the integration&apos;s re-checked status.
+          Saved {saved.integration}: {[...saved.saved, ...saved.secrets.map((s) => `secret ${s.name}`)].join(", ") || "no change"}.
+          {saved.status ? ` Status now: ${String((saved.status as { status?: string }).status ?? "").toUpperCase()}.` : ""}
         </div>
       ) : null}
       <ErrorNote error={list.error} />
@@ -89,12 +88,16 @@ export default function Integrations() {
           item={editing}
           secretsWritable={catalog.data.secrets_writable}
           vaultNote={catalog.data.vault_note}
+          secretStore={catalog.data.secret_store}
           onClose={() => setEditing(null)}
           onSubmit={async (change) => {
-            const body: Record<string, unknown> = { values: change.values, reason: change.reason };
+            const body: Record<string, unknown> = { values: change.values };
+            if (change.reason.trim()) body.reason = change.reason.trim();
             if (Object.keys(change.secrets).length) body.secrets = change.secrets;
-            setProposed(await api.post<Proposal>(`/settings/integrations/${encodeURIComponent(editing.name)}`, body));
+            if (!api.put) throw new Error("this client cannot save");
+            setSaved(await api.put<SettingsSaved>(`/settings/integrations/${encodeURIComponent(editing.name)}`, body));
             catalog.reload();
+            list.reload();
           }}
         />
       ) : null}

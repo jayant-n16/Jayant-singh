@@ -40,12 +40,13 @@ describe("integration settings", () => {
     expect(calls.some((c) => c.path === "/settings/integrations")).toBe(false);
   });
 
-  it("an approver proposes a secret through Vault; only changed values are sent and the proposal is linked", async () => {
+  it("an approver saves a secret directly to the secret store; only changed values are sent, no proposal", async () => {
     const { api, calls } = fakeApi([
       { method: "GET", path: "/integrations", reply: status },
-      { method: "GET", path: "/settings/integrations", reply: catalog(true) },
-      { method: "POST", path: "/settings/integrations/slack",
-        reply: { id: "p-1", action_type: "settings.integration", payload: { integration: "slack" }, status: "PENDING" } },
+      { method: "GET", path: "/settings/integrations", reply: { ...catalog(true), secret_store: "Azure Key Vault kv1" } },
+      { method: "PUT", path: "/settings/integrations/slack",
+        reply: { integration: "slack", saved: [], secrets: [{ name: "slack_webhook_url", version: "1", location: "kv" }],
+          status: { status: "configured" } } },
     ]);
     renderAt(<Integrations />, { api, user: me() });
     await userEvent.click(await screen.findByRole("button", { name: "Edit settings of slack" }));
@@ -54,13 +55,17 @@ describe("integration settings", () => {
     expect(secret).toHaveAttribute("type", "password");
     expect(secret).toHaveAttribute("autocomplete", "new-password");
     await userEvent.type(secret, "https://hooks.slack.com/services/T/B/X");
-    await userEvent.type(within(dialog).getByLabelText("Reason"), "connect incident alerts to Slack");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Propose change" }));
-    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
-    expect(calls.find((c) => c.method === "POST")!.body).toEqual({
+    expect(within(dialog).getByText(/stored only in Azure Key Vault kv1/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/proposal/i)).not.toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText(/Note for the audit log/), "connect incident alerts to Slack");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(calls.find((c) => c.method === "PUT")!.body).toEqual({
       values: {}, reason: "connect incident alerts to Slack",
       secrets: { slack_webhook_url: "https://hooks.slack.com/services/T/B/X" } });
-    expect(await screen.findByRole("link", { name: "open the proposal" })).toHaveAttribute("href", "/proposals/p-1");
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved slack: secret slack_webhook_url");
+    expect(screen.queryByRole("link", { name: /proposal/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
@@ -88,19 +93,16 @@ describe("integration settings", () => {
     const { api, calls } = fakeApi([
       { method: "GET", path: "/integrations", reply: [{ ...status[0], name: "aws", category: "cloud" }] },
       { method: "GET", path: "/settings/integrations", reply: { ...catalog(false), integrations: [aws] } },
-      { method: "POST", path: "/settings/integrations/aws", reply: new ApiError(422, detail) },
+      { method: "PUT", path: "/settings/integrations/aws", reply: new ApiError(422, detail) },
     ]);
     renderAt(<Integrations />, { api, user: me() });
     await userEvent.click(await screen.findByRole("button", { name: "Edit settings of aws" }));
     const dialog = screen.getByRole("dialog");
     await userEvent.type(within(dialog).getByLabelText(/AWS regions/), "east-us");
-    await userEvent.type(within(dialog).getByLabelText("Reason"), "scan the east region please");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Propose change" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("'east-us' is not an AWS region");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(calls.find((c) => c.method === "POST")!.body).toMatchObject({
-      values: { OPLIA_FINOPS_AWS_REGIONS: ["east-us"] }, reason: "scan the east region please" });
-    expect(screen.queryByRole("link", { name: "open the proposal" })).not.toBeInTheDocument();
+    expect(calls.find((c) => c.method === "PUT")!.body).toEqual({ values: { OPLIA_FINOPS_AWS_REGIONS: ["east-us"] } });
   });
 
   it("buildChange sends lists, reverts a cleared applied value and refuses no-op changes", () => {

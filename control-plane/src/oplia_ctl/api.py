@@ -50,7 +50,7 @@ POST /databases/{name}/consistency    operator/approver: compare a DR copy with 
 GET  /integrations                    operator/approver: status of clouds, CI/CD, IdPs, alerting, Vault (no secrets)
 POST /integrations/{name}/test        approver: send a test notification (Slack, PagerDuty, SIEM; audited)
 GET  /settings/integrations           approver: editable non-secret settings, their source, secret names + presence
-POST /settings/integrations/{name}    approver: propose a settings change (secrets staged in Vault only; gated)
+PUT  /settings/integrations/{name}    approver: save directly (validated; secrets to the secret store; audited)
 GET  /connect                         operator/approver: AWS, Azure and database connections, secret store, presence
 POST /connect/{aws|azure}/test        approver: read-only test with the submitted (or saved) credentials (audited)
 PUT  /connect/{aws|azure}             approver: save directly - secrets to the secret store only (audited)
@@ -99,11 +99,10 @@ from oplia_ctl.finops.compliance import list_findings, list_scans
 from oplia_ctl.finops.optimizer import MaintenanceWindowClosedError, list_candidates
 from oplia_ctl.identity.jit import JitConflictError, JitRequestError, JitService
 from oplia_ctl.integration_settings import (
-    ACTION_INTEGRATION_SETTINGS,
+    CATALOG,
     MAX_BODY_BYTES,
     IntegrationSettingsService,
     SettingsError,
-    new_change_id,
 )
 from oplia_ctl.integrations import IntegrationRegistry
 from oplia_ctl.inventory.scanner import list_instances as list_inventory_instances
@@ -744,50 +743,27 @@ def create_app(
 
     @app.get("/settings/integrations")
     def settings_list(_: Annotated[Principal, Depends(approver)]) -> dict[str, Any]:
-        return _settings_svc().describe_all()
+        out = _settings_svc().describe_all()
+        # secrets are written to the configured secret store by the same path as Connect (no Vault staging)
+        out["secrets_writable"] = connect is not None and connect.store is not None
+        out["vault_note"] = connect.store_note() if connect is not None else out["vault_note"]
+        out["secret_store"] = (connect.store.describe() if connect is not None and connect.store is not None
+                               else "process environment (OPLIA_SECRET_*)")
+        out["saves_directly"] = True
+        return out
+
+    @app.put("/settings/integrations/{name}")
+    async def settings_save(name: str, request: Request,
+                            p: Annotated[Principal, Depends(approver)]) -> dict[str, Any]:
+        svc, body = _connect(), await _connect_body(request)
+        if name not in CATALOG:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown integration")
+        return _connect_call(lambda: svc.save_integration(name, body, p.subject))
 
     @app.post("/settings/integrations/{name}")
-    async def settings_propose(name: str, request: Request,
-                               p: Annotated[Principal, Depends(approver)]) -> dict[str, Any]:
-        svc = _settings_svc()
-        raw = await request.body()  # parsed here, not by FastAPI, so a validation error can never echo a secret
-        if len(raw) > MAX_BODY_BYTES:
-            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "request too large")
-        try:
-            body = json.loads(raw or b"null")
-        except json.JSONDecodeError:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "body is not valid JSON") from None
-        try:
-            change = svc.parse(name, body)
-        except LookupError:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown integration") from None
-        except SettingsError as exc:
-            raise HTTPException(422, str(exc)) from None
-        finally:
-            body = None
-        svc.purge_stale_staging()
-        change_id = new_change_id()
-        proposal = gate.propose(action_type=ACTION_INTEGRATION_SETTINGS, target=f"integration {name}",
-                                payload=svc.payload(change, change_id, p.subject),
-                                reason=f"Integration settings ({name}): {change.reason}", requested_by=p.subject)
-        if change.secrets:
-            try:
-                svc.stage_secrets(change_id, change.secrets)
-            except Exception as exc:
-                change.secrets.clear()
-                try:
-                    svc.destroy_staging(change_id)
-                finally:
-                    gate.reject(proposal.id, "oplia-settings",
-                                f"secret staging in Vault failed ({type(exc).__name__}); nothing was changed")
-                detail = str(getattr(exc, "status", "")) or type(exc).__name__
-                raise HTTPException(status.HTTP_502_BAD_GATEWAY,
-                                    f"could not stage the secret(s) in Vault ({detail}); "
-                                    "the proposal was rejected and nothing was changed") from None
-            gate.record_event(actor=p.subject, event="settings_secrets_staged", proposal_id=proposal.id,
-                              detail={"integration": name, "secret_names": sorted(change.secrets)})
-            change.secrets.clear()
-        return _proposal_json(gate.get(proposal.id))
+    def settings_propose_retired(name: str, _: Annotated[Principal, Depends(approver)]) -> dict[str, Any]:
+        raise HTTPException(status.HTTP_410_GONE,
+                            "settings are saved directly by an approver: PUT /settings/integrations/{name}")
 
     # -------------------------------------------------------------- network
     def _network() -> NetworkService:

@@ -33,6 +33,7 @@ Secrets (write-only, Vault only)
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -682,6 +683,40 @@ class IntegrationSettingsService:
         _validate_configuration(candidate)
         return ParsedChange(name, values, secrets, reason.strip())
 
+    def parse_direct(self, name: str, body: Any) -> ParsedChange:
+        """Validate a direct save (the Settings and Connect screens: an approver saves, no proposal).
+
+        Same rules as :meth:`parse`, except the reason is optional and secrets are not tied to Vault: the caller
+        writes them to the configured secret store (AWS Secrets Manager, Azure Key Vault or Vault)."""
+        spec = CATALOG.get(name)
+        if spec is None:
+            raise LookupError(name)
+        if not isinstance(body, dict):
+            raise SettingsError("body must be a JSON object")
+        unknown = set(body) - {"values", "secrets", "reason"}
+        if unknown:
+            raise SettingsError(f"unknown field(s): {', '.join(sorted(unknown))}")
+        reason = body.get("reason") or ""
+        if not isinstance(reason, str) or len(reason) > 1000:
+            raise SettingsError("reason: up to 1000 characters")
+        values_in = body.get("values") or {}
+        secrets_in = body.get("secrets") or {}
+        if not isinstance(values_in, dict) or not isinstance(secrets_in, dict):
+            raise SettingsError("values and secrets must be objects")
+        values = self.encode_values(name, values_in)
+        allowed = set(self.secret_names(name, self._candidate_env(values)))
+        secrets: dict[str, str] = {}
+        for sname, v in secrets_in.items():
+            if not isinstance(sname, str) or not _NAME_RE.fullmatch(sname) or sname not in allowed:
+                raise SettingsError(f"secret {sname!r} is not a secret of {name} "
+                                    f"(allowed: {', '.join(sorted(allowed)) or 'none'})")
+            if not isinstance(v, str) or not v.strip() or len(v) > MAX_SECRET_LEN or "\x00" in v:
+                raise SettingsError(f"secret {sname}: must be non-empty text up to {MAX_SECRET_LEN} characters")
+            secrets[sname] = v
+        if not values and not secrets:
+            raise SettingsError("nothing to change")
+        return ParsedChange(name, values, secrets, reason.strip())
+
     def _candidate_env(self, values: dict[str, str | None]) -> dict[str, str]:
         applied = self._applied()
         for k, v in values.items():
@@ -877,6 +912,13 @@ class IntegrationSettingsService:
         _validate_configuration(candidate)
         return out
 
+    def recheck(self, name: str) -> dict[str, Any] | None:
+        """The integration's live status after a save (None when no status checker is wired)."""
+        try:
+            return self._recheck(name) if self._recheck is not None else None
+        except Exception as exc:
+            return {"status": "error", "detail": type(exc).__name__}
+
     def apply_direct(self, name: str, encoded: dict[str, str | None], *, actor: str) -> list[str]:
         """Apply already-validated values without a proposal (the Connect screen: an approver saves directly,
         every save is audited by the caller). Returns the keys that changed."""
@@ -903,7 +945,15 @@ class IntegrationSettingsExecutor:
         return "would " + "; ".join(parts)
 
     def __call__(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._svc.apply(payload)
+        # Settings are now saved directly by an approver (Integrations and Connect screens, audited). A proposal
+        # raised before that change ends FAILED here with a clear message; nothing is written and its staged
+        # Vault secrets are destroyed.
+        change_id = payload.get("change_id")
+        if isinstance(change_id, str):
+            with contextlib.suppress(Exception):  # best effort; purge_stale_staging retries
+                self._svc.destroy_staging(change_id)
+        raise SettingsError("integration settings are no longer changed by proposal: an approver saves them "
+                            "directly on the Integrations or Connect screen (audited); nothing was changed")
 
 
 def new_change_id() -> str:

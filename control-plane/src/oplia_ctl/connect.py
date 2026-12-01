@@ -303,6 +303,32 @@ class ConnectService:
                         "CronJobs and other API replicas load it at their next start."),
         }
 
+    # ------------------------------------------------------ integration settings
+    def save_integration(self, name: str, body: Any, actor: str) -> dict[str, Any]:
+        """Integrations → Settings…: an approver saves directly (no proposal), the same path as the forms below.
+
+        Values are validated with every Settings rule; secrets go only to the configured secret store; the save is
+        audited with the changed setting keys and the secret NAMES and store versions, never values."""
+        try:
+            change = self._settings.parse_direct(name, body)
+        except SettingsError as exc:
+            raise ConnectError(str(exc)) from None
+        written: list[dict[str, str]] = []
+        try:
+            if change.secrets:
+                written = self._write_secrets(change.secrets)
+            if change.values:
+                self._settings.apply_direct(name, change.values, actor=actor)
+        finally:
+            change.secrets.clear()
+        self._audit(actor, "settings_saved", {
+            "integration": name, "set": sorted(k for k, v in change.values.items() if v is not None),
+            "unset": sorted(k for k, v in change.values.items() if v is None),
+            "secrets": [{"name": w["name"], "version": w["version"]} for w in written],
+            "reason": change.reason or None})
+        return {"integration": name, "saved": sorted(change.values), "secrets": written,
+                "status": self._settings.recheck(name)}
+
     # -------------------------------------------------------------------- AWS
     def _aws_input(self, body: Any) -> tuple[str, list[str], str, str]:
         body = _only(body, {"auth", "regions", "access_key_id", "secret_access_key"})

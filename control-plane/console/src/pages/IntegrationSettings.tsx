@@ -18,7 +18,7 @@ const SOURCE: Record<SettingField["source"], string> = {
   default: "built-in default",
 };
 
-export function settingFields(item: IntegrationSettings, secretsWritable: boolean): Field[] {
+export function settingFields(item: IntegrationSettings, secretsWritable: boolean, storeName = "the secret store"): Field[] {
   const fields: Field[] = item.fields.map((f) => ({
     name: `v:${f.key}`,
     label: `${f.label} (${f.key})`,
@@ -34,9 +34,9 @@ export function settingFields(item: IntegrationSettings, secretsWritable: boolea
         name: `s:${s.name}`,
         label: `Secret ${s.name}`,
         kind: "password",
-        help: `${s.present ? "A value exists." : "Not set."} Leave empty to keep it. Write-only: stored only in Vault, never shown again.`,
+        help: `${s.present ? "A value exists." : "Not set."} Leave empty to keep it. Write-only: stored only in ${storeName}, never shown again.`,
       });
-  fields.push({ name: "reason", label: "Reason", kind: "textarea", required: true, minLength: 10, maxLength: 1000 });
+  fields.push({ name: "reason", label: "Note for the audit log (optional)", kind: "textarea", maxLength: 1000 });
   return fields;
 }
 
@@ -80,19 +80,21 @@ export function buildChange(item: IntegrationSettings, form: Record<string, stri
 }
 
 export function SettingsDialog({
-  item, secretsWritable, vaultNote, onSubmit, onClose,
+  item, secretsWritable, vaultNote, secretStore, onSubmit, onClose,
 }: {
   item: IntegrationSettings;
   secretsWritable: boolean;
   vaultNote: string;
+  secretStore?: string;
   onSubmit: (change: SettingsChange) => Promise<void>;
   onClose: () => void;
 }) {
   const description: ReactNode = (
     <>
       <p>
-        The change becomes a proposal: another approver must approve it and an operator executes it. Values set here
-        take precedence over environment variables. Workers, CronJobs and other API replicas use them after a restart.
+        Saved directly when you click Save (approvers only) and recorded in the audit log; secrets by name only. Values
+        set here take precedence over environment variables. This API uses them at once; workers, CronJobs and other API
+        replicas use them after a restart.
       </p>
       {item.note ? <p>{item.note}</p> : null}
       {item.secrets.length && !secretsWritable ? <p className="note note-danger">{vaultNote}</p> : null}
@@ -102,8 +104,8 @@ export function SettingsDialog({
     <ActionDialog
       title={`Settings: ${item.name}`}
       description={description}
-      fields={settingFields(item, secretsWritable)}
-      confirmLabel="Propose change"
+      fields={settingFields(item, secretsWritable, secretStore)}
+      confirmLabel="Save"
       onClose={onClose}
       onSubmit={async (form) => onSubmit(buildChange(item, form))}
     />

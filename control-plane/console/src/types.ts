@@ -273,6 +273,8 @@ export interface SettingsCatalog {
   integrations: IntegrationSettings[];
   secrets_writable: boolean;
   vault_note: string;
+  secret_store?: string;
+  saves_directly?: boolean;
   restart_required: boolean;
   precedence: string;
 }
@@ -406,4 +408,11 @@ export interface ConnectTestResult {
   subscriptions?: { subscription: string; display_name: string | null; state: string | null }[];
   latency_ms?: number;
   detail?: Record<string, unknown>;
+}
+
+export interface SettingsSaved {
+  integration: string;
+  saved: string[];
+  secrets: { name: string; version: string; location: string }[];
+  status: Record<string, unknown> | null;
 }
