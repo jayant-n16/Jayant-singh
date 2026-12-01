@@ -40,9 +40,10 @@ sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres'"
 
 ```bash
 git clone https://github.com/jayant-n16/Jayant-singh.git
-cd Jayant-singh && git checkout feature/control-plane && cd control-plane
+cd Jayant-singh/control-plane      # the default branch holds the merged control plane
+sudo apt-get install -y libldap-dev libsasl2-dev   # headers for the `ad` extra (python-ldap)
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev,postgres,dr]"
+CASS_DRIVER_NO_CYTHON=1 pip install -e ".[dev,postgres,gcp,ad,dr,targets]"   # the same extras as CI
 ```
 
 ## 5. Test databases (a source, a copy, and an empty scratch database)

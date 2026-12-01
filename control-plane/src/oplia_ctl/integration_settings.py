@@ -33,7 +33,6 @@ Secrets (write-only, Vault only)
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -928,32 +927,17 @@ class IntegrationSettingsService:
         return sorted(encoded)
 
 
-class IntegrationSettingsExecutor:
-    """Safety-gate executor for ``settings.integration`` proposals."""
-
-    def __init__(self, service: IntegrationSettingsService) -> None:
-        self._svc = service
-
-    def describe(self, payload: dict[str, Any]) -> str:
-        parts = [f"integration {payload.get('integration')}"]
-        if payload.get("set"):
-            parts.append("set " + ", ".join(f"{k}={v}" for k, v in sorted(payload["set"].items())))
-        if payload.get("unset"):
-            parts.append("remove applied " + ", ".join(payload["unset"]))
-        if payload.get("secret_names"):
-            parts.append("write secret(s) to Vault: " + ", ".join(payload["secret_names"]))
-        return "would " + "; ".join(parts)
-
-    def __call__(self, payload: dict[str, Any]) -> dict[str, Any]:
-        # Settings are now saved directly by an approver (Integrations and Connect screens, audited). A proposal
-        # raised before that change ends FAILED here with a clear message; nothing is written and its staged
-        # Vault secrets are destroyed.
+def destroy_staged_for(service: IntegrationSettingsService) -> Callable[[dict[str, Any]], None]:
+    """Clean-up for a retired ``settings.integration`` proposal: destroy the secrets it staged in Vault."""
+    def cleanup(payload: dict[str, Any]) -> None:
         change_id = payload.get("change_id")
         if isinstance(change_id, str):
-            with contextlib.suppress(Exception):  # best effort; purge_stale_staging retries
-                self._svc.destroy_staging(change_id)
-        raise SettingsError("integration settings are no longer changed by proposal: an approver saves them "
-                            "directly on the Integrations or Connect screen (audited); nothing was changed")
+            service.destroy_staging(change_id)
+    return cleanup
+
+
+RETIRED_SETTINGS_MESSAGE = ("integration settings are saved directly by an approver on the Integrations or "
+                            "Connect screen (audited), no longer by proposal")
 
 
 def new_change_id() -> str:

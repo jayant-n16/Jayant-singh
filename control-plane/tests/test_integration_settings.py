@@ -16,10 +16,12 @@ from oplia_ctl.auth import OIDCVerifier
 from oplia_ctl.connect import ConnectService
 from oplia_ctl.integration_settings import (
     ACTION_INTEGRATION_SETTINGS,
+    RETIRED_SETTINGS_MESSAGE,
     IntegrationSettingRow,
-    IntegrationSettingsExecutor,
     IntegrationSettingsService,
+    destroy_staged_for,
 )
+from oplia_ctl.safety.retired import RetiredActionExecutor
 from oplia_ctl.secrets import SecretNotFoundError, StaticSecretProvider
 from oplia_ctl.vault import VaultClient, VaultError, VaultSecretProvider, VaultSettings
 from tests.test_api import AUD, ISS, KEY, SECRETS, bearer
@@ -122,7 +124,8 @@ def make(gate, session_factory, secrets, rechecked=None):
     client = TestClient(create_app(
         gate=gate, secrets=SECRETS,
         verifier=OIDCVerifier(issuer=ISS, audience=AUD, jwks_url="", key_resolver=lambda _t: KEY.public_key()),
-        executors={ACTION_INTEGRATION_SETTINGS: IntegrationSettingsExecutor(svc)},
+        executors={ACTION_INTEGRATION_SETTINGS: RetiredActionExecutor(
+            ACTION_INTEGRATION_SETTINGS, RETIRED_SETTINGS_MESSAGE, cleanup=destroy_staged_for(svc))},
         webhook_secret_name="webhook_hmac_secret", webhook_max_skew_seconds=300,
         allowed_blueprints=["control-tower-standard"], approver_role="oplia-approver",
         operator_role="oplia-operator", integration_settings=svc,
@@ -267,7 +270,8 @@ def test_a_pending_settings_proposal_from_before_fails_cleanly(gate, session_fac
                      reason="old gated change", requested_by="carol")
     assert client.post(f"/proposals/{p.id}/approve", headers=DAVE, json={}).status_code == 200
     done = client.post(f"/proposals/{p.id}/execute", headers=BOB).json()
-    assert done["status"] == "FAILED" and "saves them directly" in json.dumps(done["result"])
+    assert done["status"] == "FAILED" and "is retired" in json.dumps(done["result"])
+    assert "saved directly by an approver" in json.dumps(done["result"])
     assert "OPLIA_IDENTITY_OKTA_ORG_URL" not in os.environ
     assert kv.data == {}
     with session_factory() as s:
@@ -279,14 +283,30 @@ def test_a_pending_settings_proposal_from_before_fails_cleanly(gate, session_fac
     assert client.post(f"/proposals/{p2.id}/reject", headers=DAVE, json={"note": "retired"}).status_code == 200
 
 
-def test_dry_run_describes_without_values_of_secrets(gate, session_factory):
-    kv = FakeKV()
-    svc = IntegrationSettingsService(session_factory, environment="dev", secrets=FakeVaultProvider(kv))
-    text_ = IntegrationSettingsExecutor(svc).describe({
-        "integration": "okta", "set": {"OPLIA_IDENTITY_OKTA_ORG_URL": "u"}, "unset": [],
-        "secret_names": ["okta_api_token"]})
-    assert text_ == ("would integration okta; set OPLIA_IDENTITY_OKTA_ORG_URL=u; "
-                     "write secret(s) to Vault: okta_api_token")
+def test_retired_executor_describes_without_payload_values():
+    text_ = RetiredActionExecutor(ACTION_INTEGRATION_SETTINGS, RETIRED_SETTINGS_MESSAGE).describe({
+        "integration": "okta", "set": {"OPLIA_IDENTITY_OKTA_ORG_URL": "u"}, "secret_names": ["okta_api_token"]})
+    assert text_.startswith("would do nothing: settings.integration is retired")
+    assert "okta" not in text_ and "OPLIA_IDENTITY" not in text_
+
+
+def test_without_any_executor_the_api_refuses_and_changes_nothing(gate, session_factory):
+    """Why the retired executor stays registered: without one the API answers 501 and the proposal stays
+    APPROVED (it never ends FAILED)."""
+    svc = IntegrationSettingsService(session_factory, environment="dev", secrets=StaticSecretProvider({}),
+                                     clock=gate.clock)
+    client = TestClient(create_app(
+        gate=gate, secrets=SECRETS,
+        verifier=OIDCVerifier(issuer=ISS, audience=AUD, jwks_url="", key_resolver=lambda _t: KEY.public_key()),
+        executors={}, webhook_secret_name="webhook_hmac_secret", webhook_max_skew_seconds=300,
+        allowed_blueprints=["control-tower-standard"], approver_role="oplia-approver",
+        operator_role="oplia-operator", integration_settings=svc))
+    p = gate.propose(action_type=ACTION_INTEGRATION_SETTINGS, target="integration okta",
+                     payload={"integration": "okta", "change_id": "x", "requested_by": "carol", "set": {},
+                              "unset": [], "secret_names": []}, reason="old", requested_by="carol")
+    assert client.post(f"/proposals/{p.id}/approve", headers=DAVE, json={}).status_code == 200
+    assert client.post(f"/proposals/{p.id}/execute", headers=BOB).status_code == 501
+    assert gate.get(p.id).status.value == "APPROVED"
 
 
 # ============================================================ real OpenBao
