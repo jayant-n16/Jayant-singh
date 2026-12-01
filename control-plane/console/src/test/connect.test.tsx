@@ -30,7 +30,7 @@ describe("Connect", () => {
     expect(await screen.findByText(/AWS Secrets Manager \(ap-south-1\)/)).toBeInTheDocument();
     expect(screen.getByText(/its own identity/)).toBeInTheDocument();
     expect(screen.getAllByText(/Only approvers can test and save/)).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Add database" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add database by hand" })).toBeNull();
     expect(screen.getByText("shop-src")).toBeInTheDocument();
   });
 
@@ -74,7 +74,7 @@ describe("Connect", () => {
       { method: "PUT", path: "/connect/databases/orders-my", reply: { saved: true, secrets: [{ name: "db_orders_my_dsn", version: "1" }] } },
     ]);
     renderAt(<Connect />, { api, user: me() });
-    fireEvent.click(await screen.findByRole("button", { name: "Add database" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add database by hand" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "orders-my" } });
     fireEvent.change(screen.getByLabelText("Engine"), { target: { value: "mysql" } });
     expect((screen.getByLabelText("Port") as HTMLInputElement).value).toBe("3306");

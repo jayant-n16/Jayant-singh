@@ -65,6 +65,19 @@ class AssessmentService:
             out.append("registered databases")
         return out
 
+    def discover(self) -> dict[str, Any]:
+        """List the databases in the connected clouds (read-only, nothing stored): the Connect screen's
+        "Discovered in your clouds"."""
+        assets: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+        for c in self._collectors:
+            try:
+                assets.extend(a.to_dict() for a in c.list_databases())
+            except Exception as exc:   # one cloud failing must not hide the others
+                log.exception("discovery source %s failed", c.name)
+                errors.append({"source": c.name, "error": f"{type(exc).__name__}: {str(exc)[:300]}"})
+        return {"sources": [c.name for c in self._collectors], "assets": assets, "errors": errors}
+
     def run(self, *, triggered_by: str) -> dict[str, Any]:
         run_id = str(uuid.uuid4())
         started = self._clock()

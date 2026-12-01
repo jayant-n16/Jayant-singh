@@ -49,6 +49,9 @@ class DbAsset:
     size: str | None = None
     storage_gb: float | None = None
     endpoint: str | None = None
+    port: int | None = None
+    # port_source: "api" when the cloud API returned it, "default" when it is the service's documented default
+    port_source: str | None = None
     # high availability
     ha: dict[str, Any] = field(default_factory=dict)
     # DR: copies outside the region (True / False / None = unknown) and what was found
@@ -204,7 +207,7 @@ class AwsDbCollector:
                     cloud="aws", scope=acct, region=region, kind="rds:cluster", resource_id=c["DBClusterArn"],
                     name=cid, engine=c["Engine"], engine_version=c.get("EngineVersion"),
                     storage_gb=None if c["Engine"].startswith("aurora") else c.get("AllocatedStorage"),
-                    endpoint=c.get("Endpoint"),
+                    endpoint=c.get("Endpoint"), port=c.get("Port"), port_source="api" if c.get("Port") else None,
                     ha={"instances": len(members), "multi_az": c.get("MultiAZ")},
                     cross_region_copy=bool(remote or (glob and glob[1] > 1)),
                     dr_detail={"cross_region_replicas": remote, "global_cluster": glob[0] if glob else None,
@@ -229,7 +232,8 @@ class AwsDbCollector:
                 cloud="aws", scope=acct, region=region, kind="rds:db", resource_id=d["DBInstanceArn"],
                 name=d["DBInstanceIdentifier"], engine=d["Engine"], engine_version=d.get("EngineVersion"),
                 size=d.get("DBInstanceClass"), storage_gb=d.get("AllocatedStorage"),
-                endpoint=(d.get("Endpoint") or {}).get("Address"),
+                endpoint=(d.get("Endpoint") or {}).get("Address"), port=(d.get("Endpoint") or {}).get("Port"),
+                port_source="api" if (d.get("Endpoint") or {}).get("Port") else None,
                 ha={"multi_az": d.get("MultiAZ"),
                     "read_replica_of": d.get("ReadReplicaSourceDBInstanceIdentifier")},
                 cross_region_copy=bool(remote or backup_repl or source_remote),
@@ -345,7 +349,7 @@ class AzureDbCollector:
             return DbAsset(
                 **base, engine="postgresql" if pg else "mysql", engine_version=p.get("version"),
                 size=sku_name, storage_gb=_get(p, "storage.storageSizeGB"),
-                endpoint=p.get("fullyQualifiedDomainName"),
+                endpoint=p.get("fullyQualifiedDomainName"), port=5432 if pg else 3306, port_source="default",
                 ha={"mode": ha_mode, "zone_redundant": ha_mode == "ZoneRedundant" if ha_mode else None},
                 # a server's own cross-region read replicas are separate servers; they are not linked here
                 cross_region_copy=True if geo == "Enabled" or role == "GeoAsyncReplica" else None,
@@ -375,7 +379,7 @@ class AzureDbCollector:
                 **base, engine="azure-sql", engine_version=sp.get("version"),
                 size=p.get("currentServiceObjectiveName") or sku_name,
                 storage_gb=round(p["maxSizeBytes"] / 1024**3, 1) if p.get("maxSizeBytes") else None,
-                endpoint=sp.get("fullyQualifiedDomainName"),
+                endpoint=sp.get("fullyQualifiedDomainName"), port=1433, port_source="default",
                 ha={"zone_redundant": p.get("zoneRedundant"), "tier": tier},
                 cross_region_copy=(True if redundancy in ("Geo", "GeoZone") or secondary == "Geo" else None),
                 dr_detail={"backup_storage_redundancy": redundancy, "secondary_type": secondary,
@@ -390,6 +394,7 @@ class AzureDbCollector:
             return DbAsset(
                 **base, engine="sql-managed-instance", size=f"{sku_name or ''} {p.get('vCores') or ''} vCores".strip(),
                 storage_gb=p.get("storageSizeInGB"), endpoint=p.get("fullyQualifiedDomainName"),
+                port=1433, port_source="default",
                 ha={"zone_redundant": p.get("zoneRedundant"), "tier": tier},
                 cross_region_copy=True if redundancy in ("Geo", "GeoZone") else None,
                 dr_detail={"backup_storage_redundancy": redundancy,

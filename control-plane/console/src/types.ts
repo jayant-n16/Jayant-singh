@@ -416,3 +416,15 @@ export interface SettingsSaved {
   secrets: { name: string; version: string; location: string }[];
   status: Record<string, unknown> | null;
 }
+
+export interface DiscoveredDb {
+  cloud: string; region: string; scope: string; kind: string; name: string; resource_id: string;
+  cloud_engine: string; engine_version: string | null; host: string | null; port: number | null;
+  port_source: string | null; connectable: boolean; reason: string | null; registered_as: string | null;
+  prefill?: { engine: string; cloud: string; host: string; port: number; tls: string; name: string; description: string };
+}
+
+export interface DiscoveredList {
+  connected: boolean; aws_regions: string[]; azure_subscriptions: string[]; rows: DiscoveredDb[];
+  errors: { source: string; error: string }[]; how?: string;
+}

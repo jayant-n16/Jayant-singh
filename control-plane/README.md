@@ -413,6 +413,11 @@ against a real OpenBao with the real policies, and console tests. Not run agains
 **directly** (no proposal, as decided for this screen); every test, save and removal is in the audit log with
 secret names and store versions only. Full guide: [docs/connect.md](docs/connect.md).
 
+* **Discovered in your clouds:** `GET /connect/discovered` lists the RDS / Aurora / DynamoDB databases in the saved
+  AWS regions and the Azure SQL / Managed Instance / PostgreSQL / MySQL flexible / Cosmos DB / Redis databases in the
+  saved subscriptions (read-only; audited as `connect_discovery`). Connectable ones pre-fill the database form
+  (engine, host, port, TLS); the approver adds the database, user and password, tests and saves. DynamoDB, Cosmos DB
+  and Redis are listed with the reason OPLIA cannot connect to them.
 * **Secret stores:** `OPLIA_SECRET_PROVIDER` is now `env` (dev only), `vault`, `aws-secrets-manager`
   (`OPLIA_AWS_SM_REGION`, prefix `coc/`) or `azure-key-vault` (`OPLIA_AZURE_KV_URL`, prefix `coc-`). Secrets go
   only there; with `env` the screen refuses to save them and names the `OPLIA_SECRET_…` variable to set.

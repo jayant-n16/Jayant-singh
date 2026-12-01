@@ -198,7 +198,8 @@ class ConnectService:
                  audit: Callable[[str, str, dict[str, Any]], None], *,
                  aws_session: Callable[[str | None, str | None], Any] = _aws_session,
                  azure_credential_factory: Callable[[str, str, str], Any] | None = None,
-                 azure_http: Any | None = None, db_connectors: dict[str, Any] | None = None) -> None:
+                 azure_http: Any | None = None, db_connectors: dict[str, Any] | None = None,
+                 discover: Callable[[], dict[str, Any]] | None = None) -> None:
         self._settings = settings
         self._secrets = secrets
         self._audit = audit
@@ -206,6 +207,7 @@ class ConnectService:
         self._azure_factory = azure_credential_factory
         self._azure_http = azure_http
         self._db_connectors = db_connectors
+        self._discover = discover
 
     # ---------------------------------------------------------------- helpers
     @property
@@ -302,6 +304,34 @@ class ConnectService:
             "applies": ("Saved at once in this API (Integrations, Databases and DB assessment use it). Workers, "
                         "CronJobs and other API replicas load it at their next start."),
         }
+
+    # ------------------------------------------------------------- discovery
+    def discovered(self, actor: str) -> dict[str, Any]:
+        """Databases in the connected AWS accounts and Azure subscriptions (read-only cloud API calls; nothing is
+        stored). Each row says whether OPLIA can connect to it and, if so, pre-fills the database form."""
+        env = self._env()
+        scope = {"aws_regions": _json_list(env.get("OPLIA_FINOPS_AWS_REGIONS")),
+                 "azure_subscriptions": _json_list(env.get("OPLIA_FINOPS_AZURE_SUBSCRIPTIONS"))}
+        if self._discover is None or not (scope["aws_regions"] or scope["azure_subscriptions"]):
+            return {"connected": False, **scope, "rows": [], "errors": [],
+                    "how": ("No cloud is connected for discovery. Save AWS regions or Azure subscriptions in the AWS / "
+                            "Azure forms above (OPLIA uses its own identity: IRSA / managed identity in a cluster, "
+                            "`aws configure` / `az login` on a laptop), then press Discover.")}
+        out = self._discover()
+        registered = {}
+        for e in self._databases(env):
+            if isinstance(e, dict) and e.get("dsn_secret"):
+                try:
+                    host = urlsplit(self._secrets.get(str(e["dsn_secret"]))).hostname
+                except Exception:
+                    host = None
+                if host:
+                    registered[host.lower()] = str(e.get("name"))
+        rows = [discovered_row(a, registered) for a in out.get("assets", [])]
+        rows.sort(key=lambda r: (not r["connectable"], r["cloud"], r["region"], r["name"]))
+        self._audit(actor, "connect_discovery", {"sources": out.get("sources", []), "found": len(rows),
+                                                 "errors": [e.get("source") for e in out.get("errors", [])]})
+        return {"connected": True, **scope, "rows": rows, "errors": out.get("errors", [])}
 
     # ------------------------------------------------------ integration settings
     def save_integration(self, name: str, body: Any, actor: str) -> dict[str, Any]:
@@ -583,6 +613,60 @@ class ConnectService:
         self._audit(actor, "connect_removed", {"connection": "database", "database": name, "secret": secret,
                                                "secret_deleted": secret_deleted})
         return {"removed": name, "secret_deleted": secret_deleted, "note": note}
+
+
+def _json_list(raw: str | None) -> list[str]:
+    import json
+
+    try:
+        v = json.loads(raw or "[]")
+    except json.JSONDecodeError:
+        return [p.strip() for p in (raw or "").split(",") if p.strip()]
+    return [str(i) for i in v] if isinstance(v, list) else []
+
+
+# Cloud engine names -> the OPLIA engine whose driver and checks are tested against it. Anything else is listed
+# but not connectable, with the reason. (RDS engine values: describe_db_instances "Engine".)
+_AWS_ENGINES = {"postgres": "postgres", "aurora-postgresql": "postgres", "mysql": "mysql",
+                "aurora-mysql": "mysql", "oracle-ee": "oracle", "oracle-ee-cdb": "oracle", "oracle-se2": "oracle",
+                "oracle-se2-cdb": "oracle", "sqlserver-ee": "sqlserver", "sqlserver-se": "sqlserver",
+                "sqlserver-ex": "sqlserver", "sqlserver-web": "sqlserver"}
+_AZURE_ENGINES = {"postgresql": "postgres", "mysql": "mysql", "azure-sql": "sqlserver",
+                  "sql-managed-instance": "sqlserver"}
+_NOT_CONNECTABLE = {
+    "dynamodb": "DynamoDB has no SQL connection; OPLIA reads it through the AWS API only (DB assessment).",
+    "mariadb": "MariaDB is not one of OPLIA's tested engines.",
+    "redis": "OPLIA has no Redis driver for health or consistency checks; it is assessed through the cloud API.",
+}
+# TLS pre-filled for cloud databases (the managed services require or offer encrypted connections)
+_CLOUD_TLS = {"postgres": "require", "sqlserver": "require"}
+
+
+def discovered_row(a: dict[str, Any], registered: dict[str, str]) -> dict[str, Any]:
+    """One discovered cloud database as the Connect screen shows it."""
+    cloud, raw = str(a.get("cloud")), str(a.get("engine") or "")
+    engine = (_AWS_ENGINES if cloud == "aws" else _AZURE_ENGINES).get(raw)
+    host = a.get("endpoint")
+    reason = None
+    if engine is None:
+        reason = _NOT_CONNECTABLE.get(raw) or (
+            "Cosmos DB is not one of OPLIA's tested engines; it is assessed through the cloud API."
+            if raw.startswith("cosmosdb") else f"{raw or 'this engine'} is not one of OPLIA's tested engines.")
+    elif not host:
+        reason = "the cloud API returned no endpoint (the database may still be creating, or stopped)"
+    row = {"cloud": cloud, "region": a.get("region") or "", "scope": a.get("scope") or "", "kind": a.get("kind"),
+           "name": a.get("name"), "resource_id": a.get("resource_id"), "cloud_engine": raw,
+           "engine_version": a.get("engine_version"), "host": host, "port": a.get("port"),
+           "port_source": a.get("port_source"), "connectable": reason is None, "reason": reason,
+           "registered_as": registered.get(str(host).lower()) if host else None}
+    if reason is None and engine is not None:
+        row["prefill"] = {"engine": engine, "cloud": cloud, "host": host,
+                          "port": a.get("port") or DEFAULT_PORTS[engine],
+                          "tls": _CLOUD_TLS.get(engine, ""),
+                          "name": re.sub(r"[^a-z0-9-]+", "-", str(a.get("name") or "").lower()).strip("-")[:60]
+                          or engine,
+                          "description": f"{cloud} {a.get('kind')} {a.get('name')} ({a.get('region') or ''})"[:200]}
+    return row
 
 
 def parse_settings_error(exc: Exception) -> str:

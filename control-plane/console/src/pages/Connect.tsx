@@ -2,7 +2,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 
 import { ActionDialog, Badge, Empty, ErrorNote, Loading, PageHeader, TableWrap } from "../components/ui";
 import { useResource, useSession } from "../session";
-import type { ConnectDatabase, ConnectStatus, ConnectTestResult } from "../types";
+import type { ConnectDatabase, ConnectStatus, ConnectTestResult, DiscoveredDb, DiscoveredList } from "../types";
 
 const CLOUDS = ["aws", "azure", "gcp", "ibm", "onprem"];
 const ROLES = ["primary", "dr", "replica"];
@@ -202,7 +202,15 @@ interface DbForm {
   database: string; username: string; password: string; tls: string; tls_ca_file: string; description: string;
 }
 
-function formFor(st: ConnectStatus, d?: ConnectDatabase): DbForm {
+type Prefill = NonNullable<DiscoveredDb["prefill"]>;
+
+function formFor(st: ConnectStatus, d?: ConnectDatabase, pre?: Prefill): DbForm {
+  if (!d && pre)
+    return {
+      name: pre.name, engine: pre.engine, cloud: pre.cloud, role: "primary", dr_of: "", host: pre.host,
+      port: String(pre.port), database: "", username: "", password: "", tls: pre.tls, tls_ca_file: "",
+      description: pre.description,
+    };
   const engine = d?.engine ?? "postgres";
   return {
     name: d?.name ?? "", engine, cloud: d?.cloud ?? "aws", role: d?.role ?? "primary", dr_of: d?.dr_of ?? "",
@@ -213,9 +221,11 @@ function formFor(st: ConnectStatus, d?: ConnectDatabase): DbForm {
   };
 }
 
-function DatabaseEditor({ st, editing, onDone }: { st: ConnectStatus; editing?: ConnectDatabase; onDone: (saved: boolean) => void }) {
+function DatabaseEditor({ st, editing, prefill, onDone }: {
+  st: ConnectStatus; editing?: ConnectDatabase; prefill?: Prefill; onDone: (saved: boolean) => void;
+}) {
   const { api } = useSession();
-  const [f, setF] = useState<DbForm>(() => formFor(st, editing));
+  const [f, setF] = useState<DbForm>(() => formFor(st, editing, prefill));
   const a = useActions();
   const set = (k: keyof DbForm, v: string) => setF((s) => ({ ...s, [k]: v }));
   const engine = st.engines.find((e) => e.engine === f.engine);
@@ -313,9 +323,69 @@ function DatabaseEditor({ st, editing, onDone }: { st: ConnectStatus; editing?: 
   );
 }
 
+function DiscoveredSection({ canSave, onConnect }: { canSave: boolean; onConnect: (p: Prefill) => void }) {
+  const { api } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(undefined);
+  const [list, setList] = useState<DiscoveredList | null>(null);
+  async function discover() {
+    setBusy(true);
+    setError(undefined);
+    try {
+      setList(await api.get<DiscoveredList>("/connect/discovered"));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section aria-labelledby="disc-h">
+      <h3 id="disc-h">Discovered in your clouds</h3>
+      <p className="small muted">Lists the databases in the AWS regions and Azure subscriptions saved above (read-only cloud
+        API calls, recorded in the audit log). Pick one, then enter its database name, user and password.</p>
+      <p><button className="btn" onClick={() => void discover()} disabled={busy}>{busy ? "Discovering…" : "Discover"}</button></p>
+      <ErrorNote error={error} />
+      {list && !list.connected ? <div className="note" role="status">{list.how}</div> : null}
+      {list?.errors.map((e) => (
+        <div key={e.source} className="note note-danger" role="alert">{e.source}: {e.error}</div>
+      ))}
+      {list?.connected && !list.rows.length && !list.errors.length ? <Empty>No databases found in the connected scope.</Empty> : null}
+      {list?.rows.length ? (
+        <TableWrap label="Discovered databases">
+          <thead><tr><th>Name</th><th>Cloud / region</th><th>Engine</th><th>Host</th><th>Status</th>{canSave ? <th /> : null}</tr></thead>
+          <tbody>
+            {list.rows.map((r) => (
+              <tr key={r.resource_id}>
+                <td className="mono">{r.name}<div className="muted small">{r.kind}</div></td>
+                <td>{r.cloud.toUpperCase()}<div className="muted small">{r.region}</div></td>
+                <td>{r.cloud_engine}{r.engine_version ? <span className="muted small"> {r.engine_version}</span> : null}</td>
+                <td className="mono small wrap">{r.host ? `${r.host}${r.port ? `:${r.port}` : ""}` : "—"}
+                  {r.port_source === "default" ? <div className="muted small">port is the service default</div> : null}</td>
+                <td className="small wrap">
+                  {r.registered_as ? <Badge value="CONNECTED" /> : null}
+                  {r.registered_as ? <span className="muted"> as {r.registered_as}</span> : null}
+                  {!r.connectable ? <span className="muted">{r.reason}</span> : null}
+                </td>
+                {canSave ? (
+                  <td>
+                    {r.connectable && r.prefill && !r.registered_as ? (
+                      <button className="btn btn-small" aria-label={`Connect ${r.name}`} onClick={() => onConnect(r.prefill!)}>Connect</button>
+                    ) : null}
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </TableWrap>
+      ) : null}
+    </section>
+  );
+}
+
 function DatabasesCard({ st, canSave, reload }: { st: ConnectStatus; canSave: boolean; reload: () => void }) {
   const { api } = useSession();
-  const [editing, setEditing] = useState<ConnectDatabase | "new" | null>(null);
+  const [editing, setEditing] = useState<ConnectDatabase | "new" | Prefill | null>(null);
   const [removing, setRemoving] = useState<ConnectDatabase | null>(null);
   const [note, setNote] = useState("");
   return (
@@ -346,12 +416,14 @@ function DatabasesCard({ st, canSave, reload }: { st: ConnectStatus; canSave: bo
           </tbody>
         </TableWrap>
       ) : <Empty>No databases saved yet.</Empty>}
+      <DiscoveredSection canSave={canSave} onConnect={(p) => { setNote(""); setEditing(p); }} />
       {canSave && editing === null ? (
-        <p><button className="btn" onClick={() => { setNote(""); setEditing("new"); }}>Add database</button></p>
+        <p><button className="btn" onClick={() => { setNote(""); setEditing("new"); }}>Add database by hand</button></p>
       ) : null}
       {editing !== null ? (
-        <DatabaseEditor key={editing === "new" ? "new" : editing.name} st={st}
-          editing={editing === "new" ? undefined : editing}
+        <DatabaseEditor key={editing === "new" ? "new" : "host" in editing ? `pre-${editing.host}` : editing.name} st={st}
+          editing={editing === "new" || "host" in editing ? undefined : editing}
+          prefill={editing !== "new" && "host" in editing ? editing : undefined}
           onDone={(saved) => { setEditing(null); if (saved) { setNote("Saved."); reload(); } }} />
       ) : null}
       {note ? <div className="note" role="status">{note}</div> : null}

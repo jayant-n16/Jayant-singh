@@ -171,7 +171,7 @@ test("an approver uses the Connect screen: tests a database, sees validation, an
   await page.getByRole("link", { name: "Connect" }).click();
   await expect(page.getByRole("heading", { name: "Connect" })).toBeVisible();
   await expect(page.getByText("Only approvers can test and save connections.").first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add database" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add database by hand" })).toHaveCount(0);
   await signOut(page);
 
   await signIn(page, "alice");
@@ -189,7 +189,7 @@ test("an approver uses the Connect screen: tests a database, sees validation, an
   await expect(azure.getByRole("alert")).toContainText("Tenant ID");
 
   // a database: test against a closed port (read-only check fails cleanly, the password is never echoed)
-  await page.getByRole("button", { name: "Add database" }).click();
+  await page.getByRole("button", { name: "Add database by hand" }).click();
   const form = page.getByRole("form", { name: "Add database" });
   await form.getByLabel("Name").fill("e2e-db");
   await form.getByLabel("Host").fill("127.0.0.1");
@@ -209,5 +209,64 @@ test("an approver uses the Connect screen: tests a database, sees validation, an
   await page.getByRole("link", { name: "Audit log", exact: true }).click();
   await expect(page.getByText("connect_test").first()).toBeVisible();
   await expect(page.getByText(typed)).toHaveCount(0);
+  expect(errors, errors.join("\n")).toEqual([]);
+});
+
+// Needs: a PostgreSQL at 127.0.0.1:5432 (CI service) acting as the discovered RDS endpoint, and the API started with
+// OPLIA_SECRET_DB_ORDERS_PG_DSN (env secrets: the password can be tested from the form but not stored by it).
+const PG_PASSWORD = process.env.OPLIA_E2E_PG_PASSWORD;
+
+test("discovered cloud database: connect AWS, see the RDS database, Connect, test, save, it appears in Databases", async ({ page }) => {
+  test.skip(!PG_PASSWORD, "needs OPLIA_E2E_PG_PASSWORD and a PostgreSQL at 127.0.0.1:5432");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  // Discovery is mocked: no real AWS account. The row is what the AWS collector returns for an RDS instance.
+  await page.route("**/api/connect/discovered", (route) => route.fulfill({ json: {
+    connected: true, aws_regions: ["eu-west-1"], azure_subscriptions: [], errors: [],
+    rows: [{ cloud: "aws", region: "eu-west-1", scope: "111122223333", kind: "rds:db", name: "orders-pg",
+      resource_id: "arn:aws:rds:eu-west-1:111122223333:db:orders-pg", cloud_engine: "postgres", engine_version: "16.4",
+      host: "127.0.0.1", port: 5432, port_source: "api", connectable: true, reason: null, registered_as: null,
+      prefill: { engine: "postgres", cloud: "aws", host: "127.0.0.1", port: 5432, tls: "", name: "orders-pg",
+        description: "aws rds:db orders-pg (eu-west-1)" } },
+    { cloud: "aws", region: "eu-west-1", scope: "111122223333", kind: "dynamodb:table", name: "carts",
+      resource_id: "arn:aws:dynamodb:eu-west-1:111122223333:table/carts", cloud_engine: "dynamodb", engine_version: null,
+      host: null, port: null, port_source: null, connectable: false, registered_as: null,
+      reason: "DynamoDB has no SQL connection; OPLIA reads it through the AWS API only (DB assessment)." }],
+  } }));
+  await signIn(page, "alice");
+  await page.getByRole("link", { name: "Connect" }).click();
+  // connect AWS: save a region (the real API validates and saves it directly, audited)
+  const awsCard = page.locator("section", { has: page.getByRole("heading", { name: "AWS" }) });
+  await awsCard.getByLabel("AWS regions").fill("eu-west-1");
+  await awsCard.getByRole("button", { name: "Save" }).click();
+  await expect(awsCard.getByText(/regions eu-west-1/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Discover" }).click();
+  const table = page.getByRole("region", { name: "Discovered databases" });
+  await expect(table.getByText("orders-pg")).toBeVisible();
+  await expect(table.getByText(/DynamoDB has no SQL connection/)).toBeVisible();
+  await table.getByRole("button", { name: "Connect orders-pg" }).click();
+  const form = page.getByRole("form", { name: "Add database" });
+  await expect(form.getByLabel("Host")).toHaveValue("127.0.0.1");
+  await expect(form.getByLabel("Port")).toHaveValue("5432");
+  await form.getByLabel("Database").fill("oplia_test");
+  await form.getByLabel("User").fill("postgres");
+  await form.getByLabel("Password").fill(PG_PASSWORD!);
+  await form.getByRole("button", { name: "Test" }).click();
+  await expect(form.getByText(/^Test passed/)).toBeVisible();          // a real connection to the real PostgreSQL
+  // env secrets on this API: the password is not stored by the form; the DSN secret exists as a variable
+  await form.getByLabel("Password").fill("");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+
+  await page.getByRole("link", { name: "Databases", exact: true }).click();
+  await expect(page).toHaveURL(/\/databases/);
+  const row = page.getByRole("row", { name: /orders-pg/ });
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Check now" }).click();
+  await expect(row.getByText("CONNECTED")).toBeVisible();
+  await page.getByRole("link", { name: "Audit log", exact: true }).click();
+  await expect(page.getByText("connect_saved").first()).toBeVisible();
+  await expect(page.getByText(PG_PASSWORD!)).toHaveCount(0);
   expect(errors, errors.join("\n")).toEqual([]);
 });

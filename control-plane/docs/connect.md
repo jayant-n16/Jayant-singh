@@ -82,6 +82,37 @@ read-only `oplia-control-plane` policy.
 **`env`** (development only, refused in prod): secrets cannot be saved from the screen. The screen tells you the
 exact variable to set, e.g. `OPLIA_SECRET_DB_ORDERS_DSN`, and the entry can be saved once it exists.
 
+## Databases discovered in your clouds
+
+Under **Databases**, press **Discover**. OPLIA lists the databases in the AWS regions and Azure subscriptions saved
+in the AWS and Azure forms (`GET /connect/discovered`; the same read-only collectors as **DB assessment**, nothing
+is stored; each discovery is audited as `connect_discovery`). Each row shows cloud, region, engine, endpoint and
+port, and one of:
+
+* **Connect** (approvers): pre-fills engine, host, port, cloud, a name and TLS (`require` for PostgreSQL and
+  SQL Server). Enter the database name, a read-only user and its password, press **Test**, then **Save**. The entry
+  then appears in **Databases**, **DR consistency** and **DB assessment** (matched to the cloud resource by host).
+* **Connected as <name>**: an entry with this host is already saved.
+* **Not connectable**, with the reason: DynamoDB (no SQL connection; assessed through the AWS API), Cosmos DB and
+  Redis (no OPLIA driver; assessed through the Azure API), MariaDB and other engines OPLIA has not tested, or a
+  database the cloud API returned no endpoint for.
+
+| Cloud resource | OPLIA engine | Port |
+|---|---|---|
+| RDS / Aurora PostgreSQL | postgres | from the RDS API |
+| RDS / Aurora MySQL | mysql | from the RDS API |
+| RDS for SQL Server (ee/se/ex/web) | sqlserver | from the RDS API |
+| RDS for Oracle (ee/se2, incl. CDB) | oracle | from the RDS API |
+| Azure Database for PostgreSQL flexible server | postgres | 5432 (service default) |
+| Azure Database for MySQL flexible server | mysql | 3306 (service default) |
+| Azure SQL Database (server FQDN) | sqlserver | 1433 (service default) |
+| Azure SQL Managed Instance (VNet-local FQDN) | sqlserver | 1433; the optional public endpoint uses 3342 ([Microsoft Learn](https://learn.microsoft.com/azure/azure-sql/managed-instance/public-endpoint-overview)) |
+
+Azure's resource API returns the host name but no port, so the Azure ports are the services' documented defaults;
+the screen says so, and you can change the port before testing. With no AWS region or Azure subscription saved,
+**Discover** explains how to connect one. Network: OPLIA must be able to reach the endpoint (VPC peering /
+private endpoint / firewall rule); a failed **Test** shows the driver's error.
+
 ## When a save takes effect
 
 * **The API** uses it at once: Integrations, Databases (health and DR consistency) and DB assessment.
@@ -106,9 +137,17 @@ exact variable to set, e.g. `OPLIA_SECRET_DB_ORDERS_DSN`, and the entry can be s
 With `OPLIA_SECRET_PROVIDER=env` (the default on a laptop) the screen still tests connections, but saving a
 password asks you to set the `OPLIA_SECRET_…` variable instead.
 
+## Integrations → Settings…
+
+The **Settings…** dialogs on the Integrations screen save through the same path (`PUT /settings/integrations/{name}`):
+an approver saves directly, every save is audited as `settings_saved`, secrets go only to the configured store. There
+is no settings proposal any more; proposals remain for infrastructure actions.
+
 ## What is and is not tested
 
 * Tested: AWS Secrets Manager with moto; Key Vault with a fake client that models soft delete; Vault with a real
   OpenBao 2.5.3 and the real policies; database tests against real PostgreSQL 16 and MySQL 8; the console with unit
-  tests and a Playwright run against the API and dev login.
-* Not tested: a real AWS account, a real Azure subscription or a real Key Vault.
+  tests and a Playwright run against the API and dev login. Discovery: RDS / Aurora / DynamoDB through moto, Azure
+  through the real ARM model classes; a Playwright flow with discovery mocked (an RDS row whose endpoint is the CI
+  PostgreSQL): Connect → Test (a real connection) → Save → the database is CONNECTED on the Databases screen.
+* Not tested: a real AWS account, a real Azure subscription or a real Key Vault; discovery against real clouds.

@@ -222,7 +222,8 @@ def build(settings: Settings) -> FastAPI:
         clock=gate.clock, on_applied=on_applied)
     executors[ACTION_INTEGRATION_SETTINGS] = IntegrationSettingsExecutor(settings_service)
     connect = ConnectService(settings_service, secrets,
-                             lambda actor, event, detail: gate.record_event(actor=actor, event=event, detail=detail))
+                             lambda actor, event, detail: gate.record_event(actor=actor, event=event, detail=detail),
+                             discover=lambda: assessment.discover())
     verifier = OIDCVerifier(issuer=settings.oidc_issuer, audience=settings.oidc_audience,
                             jwks_url=settings.oidc_jwks_url, roles_claim=settings.oidc_roles_claim)
     logging.getLogger("oplia").info("control plane starting: env=%s dry_run=%s require_approval=%s",

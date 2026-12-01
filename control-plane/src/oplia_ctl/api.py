@@ -52,6 +52,7 @@ POST /integrations/{name}/test        approver: send a test notification (Slack,
 GET  /settings/integrations           approver: editable non-secret settings, their source, secret names + presence
 PUT  /settings/integrations/{name}    approver: save directly (validated; secrets to the secret store; audited)
 GET  /connect                         operator/approver: AWS, Azure and database connections, secret store, presence
+GET  /connect/discovered              operator/approver: databases found in the connected AWS / Azure scope (read-only)
 POST /connect/{aws|azure}/test        approver: read-only test with the submitted (or saved) credentials (audited)
 PUT  /connect/{aws|azure}             approver: save directly - secrets to the secret store only (audited)
 POST /connect/databases/test          approver: read-only health check with the submitted connection (audited)
@@ -702,6 +703,10 @@ def create_app(
     @app.get("/connect")
     def connect_status(_: Annotated[Principal, Depends(reader)]) -> dict[str, Any]:
         return _connect_call(lambda: _connect().status())
+
+    @app.get("/connect/discovered")
+    def connect_discovered(p: Annotated[Principal, Depends(reader)]) -> dict[str, Any]:
+        return _connect_call(lambda: _connect().discovered(p.subject))
 
     @app.post("/connect/{cloud}/test")
     async def connect_cloud_test(cloud: str, request: Request,
