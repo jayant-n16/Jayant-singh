@@ -1095,6 +1095,7 @@ def create_app(
                              "network": network is not None, "replication": replication_on,
                              "dr_jobs": bool(jobs_by_kind),
                              "assessment": assessment is not None and assessment.configured,
+                             "connect": connect is not None,
                              "dr": dr_breaker is not None}}
 
     @app.get("/kill-switch")

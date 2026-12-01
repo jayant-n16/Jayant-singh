@@ -8,6 +8,7 @@ import { ErrorNote, Loading } from "./components/ui";
 import type { ConsoleConfig } from "./config";
 import Aiops from "./pages/Aiops";
 import Audit from "./pages/Audit";
+import Connect from "./pages/Connect";
 import Databases from "./pages/Databases";
 import Dr from "./pages/Dr";
 import FinOps from "./pages/FinOps";
@@ -106,6 +107,7 @@ function SignedIn({ config }: { config: ConsoleConfig }) {
             {m.features.dr_jobs ? <NavLink to="/dr-jobs">DR jobs &amp; drills</NavLink> : null}
             {m.features.dr_jobs ? <NavLink to="/migration">Migration</NavLink> : null}
             {m.features.integrations ? <NavLink to="/integrations">Integrations</NavLink> : null}
+            {m.features.connect ? <NavLink to="/connect">Connect</NavLink> : null}
           </nav>
           <main id="main" className={conn.online ? "content" : "content stale"} aria-busy={!conn.online}>
             <Routes>
@@ -120,6 +122,7 @@ function SignedIn({ config }: { config: ConsoleConfig }) {
               <Route path="/dr-jobs" element={<Feature on={m.features.dr_jobs === true} name="DR jobs"><DrJobs /></Feature>} />
               <Route path="/migration" element={<Feature on={m.features.dr_jobs === true} name="Migration"><DrJobs migration /></Feature>} />
               <Route path="/network" element={<Feature on={m.features.network === true} name="Network"><Network /></Feature>} />
+              <Route path="/connect" element={<Feature on={m.features.connect === true} name="Connect"><Connect /></Feature>} />
               <Route path="/integrations" element={<Feature on={m.features.integrations === true} name="Integrations"><Integrations /></Feature>} />
               <Route path="/dr" element={<Feature on={m.features.dr} name="DR circuit breaker"><Dr /></Feature>} />
               <Route path="/finops" element={<Feature on={m.features.finops} name="FinOps"><FinOps /></Feature>} />

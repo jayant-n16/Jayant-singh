@@ -14,6 +14,8 @@ type Query = Record<string, string | number | boolean | undefined | null>;
 export interface Api {
   get<T>(path: string, query?: Query): Promise<T>;
   post<T>(path: string, body?: unknown): Promise<T>;
+  put?<T>(path: string, body?: unknown): Promise<T>;
+  del?<T>(path: string): Promise<T>;
   /** GET a non-JSON body (e.g. a CSV export) as text. */
   getText?(path: string, query?: Query): Promise<string>;
 }
@@ -82,6 +84,8 @@ export function createApi(
   return {
     get: (path, query) => call("GET", path, query),
     post: (path, body) => call("POST", path, undefined, body ?? {}),
+    put: (path, body) => call("PUT", path, undefined, body ?? {}),
+    del: (path) => call("DELETE", path),
     getText: (path, query) => call<string>("GET", path, query, undefined, true),
   };
 }

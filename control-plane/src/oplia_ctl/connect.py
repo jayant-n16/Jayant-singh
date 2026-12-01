@@ -494,7 +494,14 @@ class ConnectService:
             raise ConnectError("Name: the name in the path and the body differ")
         old = self._existing(name)
         secret = str(old["dsn_secret"]) if old and old.get("dsn_secret") else db_secret_name(name)
+        shared = any(isinstance(e, dict) and e.get("name") != name and e.get("dsn_secret") == secret
+                     for e in self._databases())
+        if shared and password:
+            # another entry uses the same secret: writing it would change that database's connection too
+            secret = db_secret_name(name)
         entry["dsn_secret"] = secret
+        if old and old.get("pause_connectors"):   # not on the form: an edit keeps it
+            entry["pause_connectors"] = old["pause_connectors"]
         others = [e for e in self._databases() if not (isinstance(e, dict) and e.get("name") == name)]
         new_list = [*others, {k: v for k, v in entry.items() if v not in (None, "")}]
         try:

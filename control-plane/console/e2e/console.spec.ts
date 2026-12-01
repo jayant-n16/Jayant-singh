@@ -165,3 +165,54 @@ test("an approver proposes an integration setting; another approves; an operator
   await expect(page.getByText(/OPLIA_CICD__GITHUB_REPOSITORY/).first()).toBeVisible();
   expect(errors, errors.join("\n")).toEqual([]);
 });
+
+test("an approver uses the Connect screen: tests a database, sees validation, and every test is audited", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => m.type() === "error" && !/status of 4\d\d/.test(m.text()) && errors.push(m.text()));
+  const typed = `e2e-pw-${Math.random().toString(36).slice(2)}`;
+
+  await signIn(page, "bob");
+  await page.getByRole("link", { name: "Connect" }).click();
+  await expect(page.getByRole("heading", { name: "Connect" })).toBeVisible();
+  await expect(page.getByText("Only approvers can test and save connections.").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add database" })).toHaveCount(0);
+  await signOut(page);
+
+  await signIn(page, "alice");
+  await page.getByRole("link", { name: "Connect" }).click();
+  // the API under test uses environment secrets: the screen says secrets cannot be saved here, and why
+  await expect(page.getByText(/OPLIA_SECRET_PROVIDER=env/)).toBeVisible();
+  await expect(page.getByText(/its own identity/)).toBeVisible();
+
+  // Azure: an invalid tenant ID is refused by the server, shown in the form, nothing saved
+  const azure = page.locator("section", { has: page.getByRole("heading", { name: "Azure" }) });
+  await azure.locator("#az-auth").selectOption("service_principal");
+  await azure.getByLabel("Tenant ID").fill("not-a-guid");
+  await azure.getByLabel("Client (application) ID").fill("22222222-2222-2222-2222-222222222222");
+  await azure.getByRole("button", { name: "Save" }).click();
+  await expect(azure.getByRole("alert")).toContainText("Tenant ID");
+
+  // a database: test against a closed port (read-only check fails cleanly, the password is never echoed)
+  await page.getByRole("button", { name: "Add database" }).click();
+  const form = page.getByRole("form", { name: "Add database" });
+  await form.getByLabel("Name").fill("e2e-db");
+  await form.getByLabel("Host").fill("127.0.0.1");
+  await form.getByLabel("Port").fill("1");
+  await form.getByLabel("Database").fill("app");
+  await form.getByLabel("User").fill("oplia");
+  await form.getByLabel("Password").fill(typed);
+  await form.getByRole("button", { name: "Test" }).click();
+  await expect(form.getByText(/^Test failed:/)).toBeVisible();
+  await expect(page.getByText(typed)).toHaveCount(0);
+  // saving needs a secret store; with env secrets the error names the variable to set
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form.getByRole("alert")).toContainText("OPLIA_SECRET_DB_E2E_DB_DSN");
+  await expect(page.getByText(typed)).toHaveCount(0);
+
+  // the test is in the audit log, without the password
+  await page.getByRole("link", { name: "Audit log", exact: true }).click();
+  await expect(page.getByText("connect_test").first()).toBeVisible();
+  await expect(page.getByText(typed)).toHaveCount(0);
+  expect(errors, errors.join("\n")).toEqual([]);
+});

@@ -2,7 +2,7 @@ export interface Me {
   subject: string;
   roles: string[];
   can: { approve: boolean; operate: boolean; read: boolean };
-  features: { aiops: boolean; finops: boolean; jit: boolean; dr: boolean; inventory?: boolean; databases?: boolean; consistency?: boolean; integrations?: boolean; network?: boolean; replication?: boolean; dr_jobs?: boolean; assessment?: boolean };
+  features: { aiops: boolean; finops: boolean; jit: boolean; dr: boolean; inventory?: boolean; databases?: boolean; consistency?: boolean; integrations?: boolean; network?: boolean; replication?: boolean; dr_jobs?: boolean; assessment?: boolean; connect?: boolean };
 }
 
 export type ProposalStatus =
@@ -363,4 +363,47 @@ export interface Finding {
 export interface AssessedDbDetail extends AssessedDb {
   asset: Record<string, unknown>;
   findings: Finding[];
+}
+
+export interface SecretPresence {
+  name: string;
+  present: boolean;
+}
+
+export interface ConnectDatabase {
+  name: string;
+  engine: string;
+  cloud: string;
+  role: string;
+  dr_of?: string | null;
+  database?: string | null;
+  description?: string;
+  connection?: { host: string; port: number; username: string; tls: string; tls_ca_file: string } | null;
+  secret_name: string;
+  secret_present: boolean;
+}
+
+export interface ConnectStatus {
+  secret_store: { kind: string; writable: boolean; where: string; note: string; bootstrap: string };
+  aws: { auth: "default" | "access_key"; regions: string[]; secrets: SecretPresence[] };
+  azure: {
+    auth: "default" | "service_principal";
+    tenant_id: string;
+    client_id: string;
+    subscriptions: string[];
+    secrets: SecretPresence[];
+  };
+  databases: ConnectDatabase[];
+  engines: { engine: string; default_port: number; tls_options: string[] }[];
+  applies: string;
+}
+
+export interface ConnectTestResult {
+  ok: boolean;
+  error: string | null;
+  account?: string | null;
+  arn?: string | null;
+  subscriptions?: { subscription: string; display_name: string | null; state: string | null }[];
+  latency_ms?: number;
+  detail?: Record<string, unknown>;
 }

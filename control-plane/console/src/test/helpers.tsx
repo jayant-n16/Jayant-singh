@@ -16,7 +16,7 @@ export function me(over: Partial<Me> = {}, can: Partial<Me["can"]> = {}): Me {
   };
 }
 
-export type Route_ = { method: "GET" | "POST"; path: string; reply: unknown | ((body: unknown, query?: unknown) => unknown) };
+export type Route_ = { method: "GET" | "POST" | "PUT" | "DELETE"; path: string; reply: unknown | ((body: unknown, query?: unknown) => unknown) };
 
 /** A fake API: routes are matched on method + path; every call is recorded. */
 export function fakeApi(routes: Route_[]) {
@@ -38,6 +38,20 @@ export function fakeApi(routes: Route_[]) {
       calls.push({ method: "POST", path, body });
       const r = find("POST", path);
       const v = typeof r.reply === "function" ? (r.reply as (b: unknown) => unknown)(body) : r.reply;
+      if (v instanceof Error) throw v;
+      return v as T;
+    },
+    async put<T>(path: string, body?: unknown) {
+      calls.push({ method: "PUT", path, body });
+      const r = find("PUT", path);
+      const v = typeof r.reply === "function" ? (r.reply as (b: unknown) => unknown)(body) : r.reply;
+      if (v instanceof Error) throw v;
+      return v as T;
+    },
+    async del<T>(path: string) {
+      calls.push({ method: "DELETE", path });
+      const r = find("DELETE", path);
+      const v = typeof r.reply === "function" ? (r.reply as (b: unknown) => unknown)(undefined) : r.reply;
       if (v instanceof Error) throw v;
       return v as T;
     },

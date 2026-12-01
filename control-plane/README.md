@@ -406,6 +406,30 @@ Validated: backend tests (secrets never stored, echoed or audited; four eyes; ki
 precedence and break-glass; staging clean-up), one test against a real OpenBao with the real policies,
 console tests and a Playwright test. Not run against a production Vault or Kubernetes cluster.
 
+## Connect screen (AWS, Azure, databases)
+
+**Connect** (`GET /connect`, `POST /connect/{aws|azure|databases}/test`, `PUT /connect/{aws|azure}`,
+`PUT|DELETE /connect/databases/{name}`) lets an approver test and save cloud and database connections
+**directly** (no proposal, as decided for this screen); every test, save and removal is in the audit log with
+secret names and store versions only. Full guide: [docs/connect.md](docs/connect.md).
+
+* **Secret stores:** `OPLIA_SECRET_PROVIDER` is now `env` (dev only), `vault`, `aws-secrets-manager`
+  (`OPLIA_AWS_SM_REGION`, prefix `coc/`) or `azure-key-vault` (`OPLIA_AZURE_KV_URL`, prefix `coc-`). Secrets go
+  only there; with `env` the screen refuses to save them and names the `OPLIA_SECRET_…` variable to set.
+* **Bootstrap:** OPLIA reaches the store with its own identity (IRSA / managed identity; `aws configure` /
+  `az login` on a laptop). That one credential cannot be saved from the console.
+* **AWS:** standard chain, or an access key kept in the store and used as each process's default boto3 session.
+  **Azure:** `DefaultAzureCredential`, or a service principal (`ClientSecretCredential`); every Azure SDK call in
+  OPLIA uses `cloud/credentials.py`.
+* **Databases:** a form (engine, where, role, DR source, host, port, database, user, password, TLS) instead of
+  raw JSON. The DSN goes to the store as `db_<name>_dsn`; the entry, without any password, to `OPLIA_DATABASES`.
+  Edits keep the saved password and fields not on the form; a secret shared with another entry is never
+  overwritten. The API reloads Databases, DR consistency and DB assessment at once; workers at their next start.
+
+Validated: moto (Secrets Manager), a fake Key Vault client with soft delete, a real OpenBao with the real
+policies, real PostgreSQL 16 and MySQL 8, console unit tests and a Playwright run. Not run against a real AWS
+account, Azure subscription or Key Vault.
+
 ## Network layer
 
 * **Global entry** – `terraform/modules/aws-global-accelerator` (flow logs on, health checks on

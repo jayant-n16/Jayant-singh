@@ -383,3 +383,20 @@ def test_real_vault_connect_save_and_remove_with_the_api_policy(bao, gate, sessi
         VaultClient(w).write_kv("coc/db_orders_vault_dsn", {"value": "x"})
     assert ei.value.status == 403
     no_secret_anywhere(session_factory, PW)
+
+
+def test_editing_keeps_fields_the_form_does_not_show(gate, session_factory, monkeypatch):
+    store = MemoryStore()
+    store.put("orders_dsn", "postgresql://u:p@db:5432/app")
+    monkeypatch.setenv("OPLIA_DATABASES", json.dumps([
+        {"name": "orders", "engine": "postgres", "cloud": "aws", "role": "primary", "dsn_secret": "orders_dsn"},
+        {"name": "orders-dr", "engine": "postgres", "cloud": "azure", "role": "dr", "dr_of": "orders",
+         "dsn_secret": "orders_dsn", "pause_connectors": ["sink-orders"]}]))
+    _, svc = make(gate, session_factory, store)
+    svc.save_database("orders-dr", {"engine": "postgres", "cloud": "azure", "role": "dr", "dr_of": "orders",
+                                    "host": "db", "database": "app", "username": "u", "password": "p2"}, "alice")
+    dr = {d.name: d for d in DatabaseSettings().databases}["orders-dr"]
+    assert dr.pause_connectors == ["sink-orders"]
+    # the secret was shared with "orders": the new password goes to the DR copy's own secret, orders is untouched
+    assert dr.dsn_secret == "db_orders_dr_dsn" and "p2" in store.get("db_orders_dr_dsn")
+    assert store.get("orders_dsn") == "postgresql://u:p@db:5432/app"
