@@ -88,7 +88,9 @@ sleep 3; curl -s http://127.0.0.1:8080/healthz          # {"status":"ok"}
 ```
 
 The API listens on **8080** because the console's development server (step 9) forwards `/api` to
-`http://localhost:8080` (override with `OPLIA_API_URL`).
+`http://127.0.0.1:8080` (override with `OPLIA_API_URL`). It uses `127.0.0.1`, not `localhost`: on some WSL
+setups `localhost` resolves to the IPv6 `::1`, which the API (bound to `127.0.0.1`) does not answer, and the
+console then shows "Not Found (HTTP 404)".
 
 
 ## 8. Run the migration smoke test
