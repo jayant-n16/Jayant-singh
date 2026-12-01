@@ -270,3 +270,29 @@ class VaultSecretProvider:
                 self._cache.clear()
             else:
                 self._cache.pop(name, None)
+
+    # ------------------------------------------------------- write side (the console's Connect screen)
+    kind = "vault"
+
+    def location_of(self, name: str) -> str:
+        _check_name(name)
+        return f"{self._s.kv_mount}/data/{self._s.kv_prefix}/{name}"
+
+    def describe(self) -> str:
+        return f"Vault {self._s.addr.rstrip('/')}, KV v2 {self._s.kv_mount}/data/{self._s.kv_prefix}/<name>"
+
+    def put(self, name: str, value: str) -> str:
+        _check_name(name)
+        if not isinstance(value, str) or not value or "\x00" in value:
+            raise ValueError(f"secret {name}: must be non-empty text")
+        self.invalidate(name)
+        return str(self._c.write_kv(f"{self._s.kv_prefix}/{name}", {self._s.kv_field: value}))
+
+    def delete(self, name: str) -> None:
+        _check_name(name)
+        self.invalidate(name)
+        try:  # all versions and metadata
+            self._c.request("DELETE", f"/v1/{quote(self._s.kv_mount)}/metadata/{quote(self._s.kv_prefix)}/{name}")
+        except VaultError as exc:
+            if exc.status != 404:
+                raise

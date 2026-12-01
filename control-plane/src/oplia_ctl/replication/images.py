@@ -120,14 +120,16 @@ class CloudClients:
         return boto3.client("s3", region_name=region)
 
     def azure_compute(self, subscription: str) -> Any:
-        from azure.identity import DefaultAzureCredential
         from azure.mgmt.compute import ComputeManagementClient
-        return ComputeManagementClient(DefaultAzureCredential(), subscription)
+
+        from oplia_ctl.cloud.credentials import azure_credential
+        return ComputeManagementClient(azure_credential(), subscription)
 
     def azure_container(self, account_url: str, container: str) -> Any:
-        from azure.identity import DefaultAzureCredential
         from azure.storage.blob import BlobServiceClient
-        return BlobServiceClient(account_url, credential=DefaultAzureCredential()).get_container_client(container)
+
+        from oplia_ctl.cloud.credentials import azure_credential
+        return BlobServiceClient(account_url, credential=azure_credential()).get_container_client(container)
 
     def gcs_bucket(self, name: str) -> Any:
         from google.cloud import storage  # type: ignore[attr-defined]

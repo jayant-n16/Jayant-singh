@@ -9,6 +9,10 @@ path "secret/data/coc/*" {
 path "secret/metadata/coc/_pending/*" {
   capabilities = ["list", "read", "delete"]
 }
+# Connect screen: removing a database entry deletes the DSN secret it created (coc/db_<name>_dsn), all versions.
+path "secret/metadata/coc/db_*" {
+  capabilities = ["delete"]
+}
 
 # --- explicit denials (same as oplia-control-plane)
 path "secret/data/coc/root*" {

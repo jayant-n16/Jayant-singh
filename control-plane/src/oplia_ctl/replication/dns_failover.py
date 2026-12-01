@@ -61,9 +61,10 @@ class DnsClients:  # pragma: no cover - real SDK wiring
         return boto3.client("route53")
 
     def traffic_manager(self, subscription: str) -> Any:
-        from azure.identity import DefaultAzureCredential
         from azure.mgmt.trafficmanager import TrafficManagerManagementClient
-        return TrafficManagerManagementClient(DefaultAzureCredential(), subscription)
+
+        from oplia_ctl.cloud.credentials import azure_credential
+        return TrafficManagerManagementClient(azure_credential(), subscription)
 
 
 class DnsFailover(JobMachine):

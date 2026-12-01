@@ -167,10 +167,11 @@ class AwsIdleDetector:
 
 
 def _azure_compute_client(subscription: str) -> Any:
-    from azure.identity import DefaultAzureCredential
     from azure.mgmt.compute import ComputeManagementClient
 
-    return ComputeManagementClient(DefaultAzureCredential(), subscription)
+    from oplia_ctl.cloud.credentials import azure_credential
+
+    return ComputeManagementClient(azure_credential(), subscription)
 
 
 _RG_RE = re.compile(r"/resourceGroups/([^/]+)/", re.IGNORECASE)

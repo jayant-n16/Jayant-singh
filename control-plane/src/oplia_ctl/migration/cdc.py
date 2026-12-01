@@ -329,10 +329,11 @@ class CdcPipeline(JobMachine):
         az = self.cfg.azure_dms
         client = self._az() if self._az else None
         if client is None:
-            from azure.identity import DefaultAzureCredential
             from azure.mgmt.datamigration import DataMigrationManagementClient
 
-            client = DataMigrationManagementClient(DefaultAzureCredential(), az["subscription_id"])
+            from oplia_ctl.cloud.credentials import azure_credential
+
+            client = DataMigrationManagementClient(azure_credential(), az["subscription_id"])
         if self._secrets is None:
             raise RuntimeError("azure_dms needs the secret provider for the storage account key")
         key = self._secrets.get(s["storage_account_key_secret"])

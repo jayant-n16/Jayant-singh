@@ -35,6 +35,7 @@ from oplia_ctl.aiops.matrix import load_matrix
 from oplia_ctl.aiops.runbooks import load_runbooks
 from oplia_ctl.api import create_app, sqlalchemy_ping
 from oplia_ctl.assessment.collect import AwsDbCollector, AzureDbCollector
+from oplia_ctl.assessment.service import build_collectors as build_assessment_collectors
 from oplia_ctl.assessment.service import build_service as build_assessment
 from oplia_ctl.auth import OIDCVerifier
 from oplia_ctl.cloud.aws_isolation import AwsInstanceIsolationExecutor
@@ -42,6 +43,7 @@ from oplia_ctl.cloud.azure_isolation import AzureNicIsolationExecutor
 from oplia_ctl.cloud.k8s_isolation import K8sNamespaceIsolationExecutor
 from oplia_ctl.cloud.power import ComputePowerExecutor
 from oplia_ctl.config import Settings, get_settings
+from oplia_ctl.connect import ConnectService
 from oplia_ctl.databases.config import DatabaseSettings
 from oplia_ctl.databases.consistency import ACTION_DR_RESYNC, ConsistencyChecker
 from oplia_ctl.databases.registry import DatabaseRegistry
@@ -200,29 +202,41 @@ def build(settings: Settings) -> FastAPI:
     def recheck(name: str) -> dict[str, Any] | None:
         return next((r for r in integrations.status_of([name])), None)
 
+    # Always present (possibly empty), so databases saved on the Connect screen are used without a restart.
+    db_registry = DatabaseRegistry(db_cfg.databases, secrets, make_session_factory(engine))
+    assessment = build_assessment(make_session_factory(engine), finops_cfg, db_cfg, secrets,
+                                  AwsDbCollector, AzureDbCollector, registry=db_registry)
+
+    def on_applied() -> None:
+        """A console-applied change (Settings or Connect): rebuild what this API process derives from settings."""
+        integrations.replace_from(fresh_integrations())
+        try:
+            db_registry.replace(DatabaseSettings().databases)
+        except Exception:  # validated before it was applied; never leave the API without a registry
+            logging.getLogger("oplia").exception("database list not reloaded")
+        assessment.reconfigure(build_assessment_collectors(FinOpsSettings(), AwsDbCollector, AzureDbCollector),
+                               db_registry if db_registry.specs else None)
+
     settings_service = IntegrationSettingsService(
         make_session_factory(engine), environment=settings.environment, secrets=secrets, recheck=recheck,
-        clock=gate.clock,
-        on_applied=lambda: integrations.replace_from(fresh_integrations()))
+        clock=gate.clock, on_applied=on_applied)
     executors[ACTION_INTEGRATION_SETTINGS] = IntegrationSettingsExecutor(settings_service)
+    connect = ConnectService(settings_service, secrets,
+                             lambda actor, event, detail: gate.record_event(actor=actor, event=event, detail=detail))
     verifier = OIDCVerifier(issuer=settings.oidc_issuer, audience=settings.oidc_audience,
                             jwks_url=settings.oidc_jwks_url, roles_claim=settings.oidc_roles_claim)
     logging.getLogger("oplia").info("control plane starting: env=%s dry_run=%s require_approval=%s",
                                     settings.environment, settings.dry_run, settings.require_approval)
-    db_registry = (DatabaseRegistry(db_cfg.databases, secrets, make_session_factory(engine))
-                   if db_cfg.databases else None)
-    consistency = None
-    if db_registry is not None and any(d.dr_of for d in db_cfg.databases):
-        breaker_state = None
-        if dr_breaker is not None:
-            b = dr_breaker
+    breaker_state = None
+    if dr_breaker is not None:
+        b = dr_breaker
 
-            def breaker_state() -> dict[str, Any] | None:
-                state, incident, decision = b.store.state(b.stream)
-                return {"stream": b.stream, "state": state, "incident_id": incident, "pending_decision": decision}
-        consistency = ConsistencyChecker(db_registry, gate, make_session_factory(engine),
-                                         breaker_state=breaker_state)
-        executors[ACTION_DR_RESYNC] = ResyncExecutor(db_registry, kafka_connect=kafka_connect)
+        def breaker_state() -> dict[str, Any] | None:
+            state, incident, decision = b.store.state(b.stream)
+            return {"stream": b.stream, "state": state, "incident_id": incident, "pending_decision": decision}
+    # the checker reads the registry's current pairs, so it also covers DR pairs saved later on the Connect screen
+    consistency = ConsistencyChecker(db_registry, gate, make_session_factory(engine), breaker_state=breaker_state)
+    executors[ACTION_DR_RESYNC] = ResyncExecutor(db_registry, kafka_connect=kafka_connect)
     return create_app(
         gate=gate,
         secrets=secrets,
@@ -250,8 +264,8 @@ def build(settings: Settings) -> FastAPI:
         object_replicator=object_replicator,
         image_replicator=image_replicator,
         dr_jobs=dr_jobs,
-        assessment=build_assessment(make_session_factory(engine), finops_cfg, db_cfg, secrets,
-                                    AwsDbCollector, AzureDbCollector),
+        assessment=assessment,
+        connect=connect,
         inventory_sf=make_session_factory(engine) if (
             finops_cfg.aws_regions or finops_cfg.azure_subscriptions or finops_cfg.gcp_scopes
             or finops_cfg.ibm_account_id) else None,

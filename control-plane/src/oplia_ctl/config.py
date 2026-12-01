@@ -82,7 +82,7 @@ class Settings(BaseSettings):
     http_max_retries: int = Field(default=3, ge=0, le=10)
 
     # Secrets backend.
-    secret_provider: Literal["env", "vault"] = "env"
+    secret_provider: Literal["env", "vault", "aws-secrets-manager", "azure-key-vault"] = "env"
 
     # Explicit opt-in required before prod may run without approval and dry-run.
     allow_autonomous_in_prod: bool = False
@@ -110,9 +110,10 @@ class Settings(BaseSettings):
                 "prod refuses autonomous mode (no approval, no dry-run) unless "
                 "OPLIA_ALLOW_AUTONOMOUS_IN_PROD=true"
             )
-        if self.secret_provider != "vault":  # nosec B105 - provider name, not a password
-            problems.append("prod requires OPLIA_SECRET_PROVIDER=vault (environment secrets are for development)")
-        else:
+        if self.secret_provider == "env":  # nosec B105 - provider name, not a password
+            problems.append("prod requires OPLIA_SECRET_PROVIDER=vault, aws-secrets-manager or azure-key-vault "
+                            "(environment secrets are for development)")
+        elif self.secret_provider == "vault":  # nosec B105 - provider name, not a password
             from oplia_ctl.vault import VaultSettings
 
             vault = VaultSettings()
@@ -124,4 +125,14 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    return Settings()
+    """Settings for this process, with the settings applied from the console loaded first.
+
+    Every API and worker entry point calls this before building its other settings objects, so console-applied
+    values (Integrations -> Settings, the Connect screen) reach workers and CronJobs at their next start, not only
+    the API. ``OPLIA_IGNORE_APPLIED_SETTINGS=true`` skips them (break-glass)."""
+    settings = Settings()
+    from oplia_ctl.integration_settings import apply_persisted_overrides
+
+    if apply_persisted_overrides(settings.database_url):
+        settings = Settings()
+    return settings

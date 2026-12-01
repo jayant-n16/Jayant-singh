@@ -79,10 +79,11 @@ class BlobStore:
     def __init__(self, spec: StoreSpec, container: Any = None) -> None:
         self.spec = spec
         if container is None:
-            from azure.identity import DefaultAzureCredential
             from azure.storage.blob import BlobServiceClient
 
-            container = BlobServiceClient(spec.account_url, credential=DefaultAzureCredential()) \
+            from oplia_ctl.cloud.credentials import azure_credential
+
+            container = BlobServiceClient(spec.account_url, credential=azure_credential()) \
                 .get_container_client(spec.bucket)
         self._c = container
 

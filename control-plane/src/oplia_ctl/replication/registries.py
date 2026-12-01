@@ -16,7 +16,8 @@ Uses the OCI Distribution API directly (no Docker daemon, no image unpacking):
 Authentication per registry kind:
 
 * ``ecr``  - ``ecr:GetAuthorizationToken`` (default AWS credential chain) -> HTTP Basic.
-* ``acr``  - Microsoft Entra token (``DefaultAzureCredential``) exchanged at ``/oauth2/exchange``
+* ``acr``  - Microsoft Entra token (OPLIA's Azure credential, oplia_ctl.cloud.credentials) exchanged at
+  ``/oauth2/exchange``
   for an ACR refresh token, used as the password of the documented all-zero user.
 * ``gar``  - Google access token (Application Default Credentials) as the password of user
   ``oauth2accesstoken``.
@@ -130,8 +131,8 @@ class Credentials:
             user, _, pw = base64.b64decode(tok["authorizationToken"]).decode().partition(":")
             return user, pw
         if r.kind == "acr":
-            from azure.identity import DefaultAzureCredential
-            aad = DefaultAzureCredential().get_token("https://management.azure.com/.default").token
+            from oplia_ctl.cloud.credentials import azure_credential
+            aad = azure_credential().get_token("https://management.azure.com/.default").token
             if self._client is None:
                 raise RuntimeError("ACR credentials need an HTTP client")
             resp = self._client.post(f"{r.base()}/oauth2/exchange", data={

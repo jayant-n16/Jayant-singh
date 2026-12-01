@@ -2,8 +2,9 @@
 
 Code asks for secrets by *name*; the provider decides where they live. The
 ``env`` provider reads ``OPLIA_SECRET_<NAME>`` and exists for local development
-and CI. Production uses the Vault provider (added in Phase 7). Secret values are
-never logged, never placed in exceptions, and never written to the database.
+and CI. Production uses Vault, AWS Secrets Manager or Azure Key Vault (``vault``,
+``aws-secrets-manager``, ``azure-key-vault``). Secret values are never logged, never placed in
+exceptions, and never written to the database.
 """
 
 from __future__ import annotations
@@ -56,14 +57,33 @@ class StaticSecretProvider:
             raise SecretNotFoundError(name) from None
 
 
-def build_secret_provider(kind: str) -> SecretProvider:
+SECRET_PROVIDERS = ("env", "vault", "aws-secrets-manager", "azure-key-vault")
+
+
+def build_secret_provider(kind: str, *, activate_cloud: bool = True) -> SecretProvider:
+    """The configured provider. Never falls back to another one: an environment expecting a store fails loudly.
+
+    With ``activate_cloud`` (the default) the cloud credentials saved from the console (AWS access key, Azure
+    service principal) are activated for this process - every API and worker process builds its provider here."""
+    provider: SecretProvider
     if kind == "env":
-        return EnvSecretProvider()
-    if kind == "vault":
-        # Implemented in Phase 7 (oplia_ctl.vault). Fail loudly rather than silently
-        # falling back to environment variables in an environment expecting Vault.
+        provider = EnvSecretProvider()
+    elif kind == "vault":
         from oplia_ctl.vault import VaultSecretProvider
 
-        provider: SecretProvider = VaultSecretProvider.from_settings()
-        return provider
-    raise ValueError(f"unknown secret provider {kind!r}")
+        provider = VaultSecretProvider.from_settings()
+    elif kind == "aws-secrets-manager":
+        from oplia_ctl.secret_stores import AwsSecretsManagerStore
+
+        provider = AwsSecretsManagerStore.from_settings()
+    elif kind == "azure-key-vault":
+        from oplia_ctl.secret_stores import AzureKeyVaultStore
+
+        provider = AzureKeyVaultStore.from_settings()
+    else:
+        raise ValueError(f"unknown secret provider {kind!r}")
+    if activate_cloud:
+        from oplia_ctl.cloud.credentials import activate_cloud_credentials
+
+        activate_cloud_credentials(provider)
+    return provider

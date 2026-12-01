@@ -54,9 +54,10 @@ def build_writer(t: dict[str, Any], secrets: Any, http: Any) -> TargetWriter:   
         return MongoWriter(MongoClient(secrets.get(t["uri_secret"])), t["database"])
     if k == "cosmos":
         from azure.cosmos import CosmosClient
-        from azure.identity import DefaultAzureCredential
 
-        db = CosmosClient(t["endpoint"], credential=DefaultAzureCredential()).get_database_client(t["database"])
+        from oplia_ctl.cloud.credentials import azure_credential
+
+        db = CosmosClient(t["endpoint"], credential=azure_credential()).get_database_client(t["database"])
         return CosmosWriter({c: db.get_container_client(c) for c in t["containers"]}, t.get("partition_keys", {}))
     if k == "firestore":
         from google.cloud import firestore
@@ -104,9 +105,9 @@ def build_writer(t: dict[str, Any], secrets: Any, http: Any) -> TargetWriter:   
 
         return TimestreamWriter(boto3.client("timestream-write", region_name=t["region"]), t["database"], t["spec"])
     if k == "kusto":
-        from azure.identity import DefaultAzureCredential
+        from oplia_ctl.cloud.credentials import azure_credential
 
-        cred = DefaultAzureCredential()
+        cred = azure_credential()
         return KustoWriter(http, t["cluster_url"], t["database"],
                            lambda: str(cred.get_token(f"{t['cluster_url'].rstrip('/')}/.default").token))
     if k == "bigquery":
@@ -128,9 +129,10 @@ def build_writer(t: dict[str, Any], secrets: Any, http: Any) -> TargetWriter:   
         return PgVectorWriter(psycopg.connect(secrets.get(t["dsn_secret"]), autocommit=True), t["keys"])
     if k == "table":
         from azure.data.tables import TableServiceClient
-        from azure.identity import DefaultAzureCredential
 
-        svc = TableServiceClient(endpoint=t["endpoint"], credential=DefaultAzureCredential())
+        from oplia_ctl.cloud.credentials import azure_credential
+
+        svc = TableServiceClient(endpoint=t["endpoint"], credential=azure_credential())
         return TableWriter({n: svc.get_table_client(n) for n in t["tables"]}, t.get("partition_keys", {}),
                            cosmos=".table.cosmos." in t["endpoint"])
     if k == "tsql_warehouse":

@@ -123,9 +123,9 @@ def aws_probe(region: str) -> Callable[[], str]:
 
 
 def azure_probe() -> str:
-    from azure.identity import DefaultAzureCredential
+    from oplia_ctl.cloud.credentials import azure_credential
 
-    DefaultAzureCredential().get_token("https://management.azure.com/.default")
+    azure_credential().get_token("https://management.azure.com/.default")
     return "Azure Resource Manager token acquired"
 
 

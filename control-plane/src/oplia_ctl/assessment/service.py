@@ -50,6 +50,11 @@ class AssessmentService:
         self._registry = registry
         self._clock = clock
 
+    def reconfigure(self, collectors: list[Collector], registry: DatabaseRegistry | None) -> None:
+        """New cloud scope or database list (saved on the Connect screen), used from the next run."""
+        self._collectors = list(collectors)
+        self._registry = registry
+
     @property
     def configured(self) -> bool:
         return bool(self._collectors) or self._registry is not None
@@ -219,15 +224,21 @@ def main() -> None:  # pragma: no cover - process wiring, exercised in deploymen
         raise SystemExit(2)
 
 
-def build_service(sf: sessionmaker[Session], finops_cfg: Any, db_cfg: Any, secrets: Any,
-                  aws_cls: Any, azure_cls: Any) -> AssessmentService:
+def build_collectors(finops_cfg: Any, aws_cls: Any, azure_cls: Any) -> list[Collector]:
     collectors: list[Collector] = []
     if finops_cfg.aws_regions:
         collectors.append(aws_cls(list(finops_cfg.aws_regions)))
     if finops_cfg.azure_subscriptions:
         collectors.append(azure_cls(list(finops_cfg.azure_subscriptions)))
-    registry = DatabaseRegistry(db_cfg.databases, secrets, sf) if db_cfg.databases else None
-    return AssessmentService(sf, collectors, registry)
+    return collectors
 
 
-__all__ = ["CSV_COLUMNS", "AssessmentService", "build_service", "main"]
+def build_service(sf: sessionmaker[Session], finops_cfg: Any, db_cfg: Any, secrets: Any,
+                  aws_cls: Any, azure_cls: Any, registry: DatabaseRegistry | None = None) -> AssessmentService:
+    if registry is None and db_cfg.databases:
+        registry = DatabaseRegistry(db_cfg.databases, secrets, sf)
+    return AssessmentService(sf, build_collectors(finops_cfg, aws_cls, azure_cls),
+                             registry if registry is not None and registry.specs else None)
+
+
+__all__ = ["CSV_COLUMNS", "AssessmentService", "build_collectors", "build_service", "main"]

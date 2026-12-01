@@ -47,6 +47,18 @@ RESYNC_ENGINES = ("postgres", "mysql", "mongodb", "cockroachdb")
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$-]{0,62}$")
 
 
+class ConnectionInfo(BaseModel):
+    """Non-secret connection details recorded by the console's Connect screen, for display and editing only.
+    Connections always use the DSN in the secret store (``dsn_secret``); this never holds a password."""
+
+    model_config = ConfigDict(extra="forbid")
+    host: str = Field(min_length=1, max_length=253, pattern=r"^[A-Za-z0-9.:_\-\[\]]+$")
+    port: int = Field(ge=1, le=65535)
+    username: str = Field(min_length=1, max_length=128)
+    tls: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9_.=/-]*$")
+    tls_ca_file: str = Field(default="", max_length=512, pattern=r"^[A-Za-z0-9_./-]*$")
+
+
 class DatabaseSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -59,6 +71,7 @@ class DatabaseSpec(BaseModel):
     description: str = Field(default="", max_length=200)
     # Kafka Connect sink connectors that write INTO this DR copy; paused while a resync replaces data
     pause_connectors: list[str] = Field(default_factory=list, max_length=20)
+    connection: ConnectionInfo | None = None
 
     @model_validator(mode="after")
     def _check(self) -> DatabaseSpec:
@@ -329,6 +342,35 @@ def _mongo_health(client: Any) -> dict[str, Any]:
     return out
 
 
+def health_detail(conn: Any, engine: str) -> dict[str, Any]:
+    if engine in ("postgres", "cockroachdb"):
+        return _pg_health(conn, engine)
+    if engine == "mysql":
+        return _mysql_health(conn)
+    if engine == "sqlserver":
+        return _mssql_health(conn)
+    if engine == "oracle":
+        return _oracle_health(conn)
+    return _mongo_health(conn)
+
+
+def probe(engine: str, dsn: str, connectors: Connectors | None = None) -> dict[str, Any]:
+    """Connect with ``dsn`` and run the read-only health queries. Never raises; never returns the DSN or password."""
+    started = time.monotonic()
+    detail: dict[str, Any] = {}
+    error: str | None = None
+    try:
+        conn = {**DEFAULT_CONNECTORS, **(connectors or {})}[engine](dsn)
+        try:
+            detail = health_detail(conn, engine)
+        finally:
+            conn.close()
+    except Exception as exc:
+        error = _scrub(f"{type(exc).__name__}: {exc}", dsn)
+    return {"ok": error is None, "latency_ms": round((time.monotonic() - started) * 1000, 1),
+            "detail": detail, "error": error}
+
+
 class DatabaseRegistry:
     def __init__(self, specs: list[DatabaseSpec], secrets: SecretProvider, sf: sessionmaker[Session],
                  connectors: Connectors | None = None, clock: Callable[[], datetime] = _now) -> None:
@@ -337,6 +379,14 @@ class DatabaseRegistry:
         self._sf = sf
         self._connectors = {**DEFAULT_CONNECTORS, **(connectors or {})}
         self._clock = clock
+
+    def replace(self, specs: list[DatabaseSpec]) -> None:
+        """Swap in a new list (validated first; nothing changes on error). Used after the Connect screen saves."""
+        self.specs = validate_registry(specs)
+
+    @property
+    def connectors(self) -> Connectors:
+        return dict(self._connectors)
 
     def get(self, name: str) -> DatabaseSpec:
         try:
@@ -361,16 +411,7 @@ class DatabaseRegistry:
             dsn = self.dsn(spec)  # resolved first, so it can be scrubbed from any connection error
             conn = self._connectors[spec.engine](dsn)
             try:
-                if spec.engine in ("postgres", "cockroachdb"):
-                    detail = _pg_health(conn, spec.engine)
-                elif spec.engine == "mysql":
-                    detail = _mysql_health(conn)
-                elif spec.engine == "sqlserver":
-                    detail = _mssql_health(conn)
-                elif spec.engine == "oracle":
-                    detail = _oracle_health(conn)
-                else:
-                    detail = _mongo_health(conn)
+                detail = health_detail(conn, spec.engine)
             finally:
                 conn.close()
         except Exception as exc:

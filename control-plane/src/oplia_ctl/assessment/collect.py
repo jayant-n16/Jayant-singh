@@ -277,10 +277,11 @@ class AwsDbCollector:
 
 # ---------------------------------------------------------------------------------------------- Azure
 def _azure_client(subscription: str) -> Any:
-    from azure.identity import DefaultAzureCredential
     from azure.mgmt.resource.resources import ResourceManagementClient
 
-    return ResourceManagementClient(DefaultAzureCredential(), subscription)
+    from oplia_ctl.cloud.credentials import azure_credential
+
+    return ResourceManagementClient(azure_credential(), subscription)
 
 
 def _get(d: Any, path: str) -> Any:

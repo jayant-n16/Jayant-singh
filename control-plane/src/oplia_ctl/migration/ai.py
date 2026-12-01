@@ -124,9 +124,9 @@ class AzureOpenAIProvider:
         if self.cfg.api_key_secret:
             return {"api-key": self._secrets.get(self.cfg.api_key_secret)}
         if self._token is None:
-            from azure.identity import DefaultAzureCredential
+            from oplia_ctl.cloud.credentials import azure_credential
 
-            cred = DefaultAzureCredential()
+            cred = azure_credential()
             self._token = lambda: str(cred.get_token("https://cognitiveservices.azure.com/.default").token)
         return {"Authorization": f"Bearer {self._token()}"}
 

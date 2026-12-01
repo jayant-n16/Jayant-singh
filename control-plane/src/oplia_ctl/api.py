@@ -51,6 +51,12 @@ GET  /integrations                    operator/approver: status of clouds, CI/CD
 POST /integrations/{name}/test        approver: send a test notification (Slack, PagerDuty, SIEM; audited)
 GET  /settings/integrations           approver: editable non-secret settings, their source, secret names + presence
 POST /settings/integrations/{name}    approver: propose a settings change (secrets staged in Vault only; gated)
+GET  /connect                         operator/approver: AWS, Azure and database connections, secret store, presence
+POST /connect/{aws|azure}/test        approver: read-only test with the submitted (or saved) credentials (audited)
+PUT  /connect/{aws|azure}             approver: save directly - secrets to the secret store only (audited)
+POST /connect/databases/test          approver: read-only health check with the submitted connection (audited)
+PUT  /connect/databases/{name}        approver: save a database entry; its DSN goes to the secret store (audited)
+DELETE /connect/databases/{name}      approver: remove a database entry (audited)
 GET  /network/status                  operator/approver: Global Accelerator, Direct Connect, Consul, Linkerd
 POST /network/endpoint-groups/{key}/traffic-dial   operator/approver: propose a traffic-dial change (gated)
 GET  /dr/replication                  operator/approver: CDC pipelines, object pairs, image jobs
@@ -85,6 +91,7 @@ from oplia_ctl.aiops.models import PredictionStatus
 from oplia_ctl.assessment.service import AssessmentService
 from oplia_ctl.auth import AuthError, OIDCVerifier, Principal, verify_webhook
 from oplia_ctl.cloud.power import parse_target as parse_power_target
+from oplia_ctl.connect import ConnectError, ConnectService
 from oplia_ctl.databases.consistency import ConsistencyChecker
 from oplia_ctl.databases.registry import DatabaseRegistry
 from oplia_ctl.dr.breaker import CircuitBreaker, list_incidents
@@ -122,6 +129,7 @@ from oplia_ctl.safety import (
     ProposalStatus,
     SafetyGate,
 )
+from oplia_ctl.secret_stores import SecretStoreError
 from oplia_ctl.secrets import SecretNotFoundError, SecretProvider
 from oplia_ctl.soar.exporter import SOARExporter
 from oplia_ctl.timeutil import iso_utc
@@ -251,6 +259,7 @@ def create_app(
     image_replicator: ImageReplicator | None = None,
     dr_jobs: dict[str, JobMachine] | None = None,
     assessment: AssessmentService | None = None,
+    connect: ConnectService | None = None,
 ) -> FastAPI:
     app = FastAPI(title="OPLIA Control Plane", version="0.1.0", docs_url=None, redoc_url=None)
 
@@ -665,6 +674,67 @@ def create_app(
         gate.record_event(actor=p.subject, event="integration_test_notification",
                           detail={"integration": name, "ok": ok, "error": error})
         return {"integration": name, "ok": ok, "detail": detail, "error": error}
+
+    # ---------------------------------------------------------------- connect
+    def _connect() -> ConnectService:
+        if connect is None:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "the Connect screen is not available")
+        return connect
+
+    async def _connect_body(request: Request) -> Any:
+        raw = await request.body()  # parsed here, not by FastAPI, so a validation error can never echo a secret
+        if len(raw) > MAX_BODY_BYTES:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "request too large")
+        try:
+            return json.loads(raw or b"null")
+        except json.JSONDecodeError:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "body is not valid JSON") from None
+
+    def _connect_call(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        try:
+            return fn()
+        except LookupError:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None
+        except (ConnectError, SettingsError) as exc:
+            raise HTTPException(422, str(exc)) from None
+        except SecretStoreError as exc:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
+
+    @app.get("/connect")
+    def connect_status(_: Annotated[Principal, Depends(reader)]) -> dict[str, Any]:
+        return _connect_call(lambda: _connect().status())
+
+    @app.post("/connect/{cloud}/test")
+    async def connect_cloud_test(cloud: str, request: Request,
+                                 p: Annotated[Principal, Depends(approver)]) -> dict[str, Any]:
+        svc, body = _connect(), await _connect_body(request)
+        if cloud == "aws":
+            return _connect_call(lambda: svc.test_aws(body, p.subject))
+        if cloud == "azure":
+            return _connect_call(lambda: svc.test_azure(body, p.subject))
+        if cloud == "databases":
+            return _connect_call(lambda: svc.test_database(body, p.subject))
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown connection")
+
+    @app.put("/connect/{cloud}")
+    async def connect_cloud_save(cloud: str, request: Request,
+                                 p: Annotated[Principal, Depends(approver)]) -> dict[str, Any]:
+        svc, body = _connect(), await _connect_body(request)
+        if cloud == "aws":
+            return _connect_call(lambda: svc.save_aws(body, p.subject))
+        if cloud == "azure":
+            return _connect_call(lambda: svc.save_azure(body, p.subject))
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown connection")
+
+    @app.put("/connect/databases/{name}")
+    async def connect_db_save(name: str, request: Request,
+                              p: Annotated[Principal, Depends(approver)]) -> dict[str, Any]:
+        svc, body = _connect(), await _connect_body(request)
+        return _connect_call(lambda: svc.save_database(name, body, p.subject))
+
+    @app.delete("/connect/databases/{name}")
+    def connect_db_delete(name: str, p: Annotated[Principal, Depends(approver)]) -> dict[str, Any]:
+        return _connect_call(lambda: _connect().delete_database(name, p.subject))
 
     # ------------------------------------------------------ integration settings
     def _settings_svc() -> IntegrationSettingsService:

@@ -21,10 +21,11 @@ NetworkClientFactory = Callable[[str], Any]  # subscription id -> NetworkManagem
 
 
 def _default_factory(subscription_id: str) -> Any:
-    from azure.identity import DefaultAzureCredential
     from azure.mgmt.network import NetworkManagementClient
 
-    return NetworkManagementClient(DefaultAzureCredential(), subscription_id)
+    from oplia_ctl.cloud.credentials import azure_credential
+
+    return NetworkManagementClient(azure_credential(), subscription_id)
 
 
 def parse_nic_id(nic_id: str) -> tuple[str, str, str]:

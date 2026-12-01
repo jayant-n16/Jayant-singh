@@ -341,9 +341,10 @@ class FwClients:  # pragma: no cover - real SDK wiring
         return boto3.client("ec2", region_name=region)
 
     def network(self, subscription: str) -> Any:
-        from azure.identity import DefaultAzureCredential
         from azure.mgmt.network import NetworkManagementClient
-        return NetworkManagementClient(DefaultAzureCredential(), subscription)
+
+        from oplia_ctl.cloud.credentials import azure_credential
+        return NetworkManagementClient(azure_credential(), subscription)
 
     def gcp_firewalls(self) -> Any:
         from google.cloud import compute_v1

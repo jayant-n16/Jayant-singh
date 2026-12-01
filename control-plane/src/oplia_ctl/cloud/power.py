@@ -78,10 +78,11 @@ def _aws_client(region: str) -> Any:
 
 
 def _azure_compute(subscription: str) -> Any:
-    from azure.identity import DefaultAzureCredential
     from azure.mgmt.compute import ComputeManagementClient
 
-    return ComputeManagementClient(DefaultAzureCredential(), subscription)
+    from oplia_ctl.cloud.credentials import azure_credential
+
+    return ComputeManagementClient(azure_credential(), subscription)
 
 
 def _gcp_instances() -> Any:

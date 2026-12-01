@@ -220,6 +220,12 @@ def _cross_ad(env: dict[str, str], dev: bool) -> None:
         raise SettingsError("LDAP URL: a plaintext ldap:// bind is refused; use ldaps:// or turn on StartTLS")
 
 
+def _cross_azure(env: dict[str, str], dev: bool) -> None:
+    if env.get("OPLIA_AZURE_AUTH") == "service_principal" and not (
+            env.get("OPLIA_AZURE_TENANT_ID") and env.get("OPLIA_AZURE_CLIENT_ID")):
+        raise SettingsError("Azure service principal: Tenant ID and Client ID are required")
+
+
 def _cross_vault(env: dict[str, str], dev: bool) -> None:
     addr = env.get("OPLIA_VAULT_ADDR", "")
     insecure = env.get("OPLIA_VAULT_ALLOW_INSECURE_HTTP", "").strip().lower() in ("1", "true", "yes", "on")
@@ -244,7 +250,7 @@ class IntegrationSpec:
     name: str
     category: str
     fields: tuple[FieldSpec, ...]
-    # (env var holding the secret NAME, default name). Secret names themselves are not editable here.
+    # (env var holding the secret NAME - "" when the name is fixed -, default name). Not editable here.
     secret_names: tuple[tuple[str, str], ...] = ()
     note: str = ""
     # rules across fields, on the candidate effective environment
@@ -260,12 +266,20 @@ _VAULT_PATH = "1-128 letters, digits, '_', '.' or '-' per path segment, no '.' o
 CATALOG: dict[str, IntegrationSpec] = {s.name: s for s in [
     IntegrationSpec("aws", "cloud", (
         FieldSpec("OPLIA_FINOPS_AWS_REGIONS", "AWS regions", "list", help="One per line, e.g. ap-south-1",
-                  check=check_aws_region),),
-        note="Credentials come from the workload identity (IRSA) or the standard AWS credential chain."),
+                  check=check_aws_region),
+        FieldSpec("OPLIA_AWS_AUTH", "Credentials", "choice", ("default", "access_key"),
+                  help="default: IRSA / instance role / `aws configure`; access_key: the key in the secret store")),
+        (("", "aws_access_key_id"), ("", "aws_secret_access_key")),
+        note="Use the Connect screen to test and save AWS credentials."),
     IntegrationSpec("azure", "cloud", (
         FieldSpec("OPLIA_FINOPS_AZURE_SUBSCRIPTIONS", "Azure subscription IDs", "list",
-                  help="One subscription ID (GUID) per line", check=check_guid("Azure subscription IDs")),),
-        note="Credentials come from workload identity / DefaultAzureCredential."),
+                  help="One subscription ID (GUID) per line", check=check_guid("Azure subscription IDs")),
+        FieldSpec("OPLIA_AZURE_AUTH", "Credentials", "choice", ("default", "service_principal"),
+                  help="default: workload / managed identity / `az login`; service_principal: the fields below"),
+        FieldSpec("OPLIA_AZURE_TENANT_ID", "Tenant ID (service principal)", check=check_guid("Tenant ID")),
+        FieldSpec("OPLIA_AZURE_CLIENT_ID", "Client ID (service principal)", check=check_guid("Client ID"))),
+        (("", "azure_client_secret"),), cross=_cross_azure,
+        note="Use the Connect screen to test and save Azure credentials."),
     IntegrationSpec("gcp", "cloud", (
         FieldSpec("OPLIA_FINOPS_GCP_SCOPES", "GCP inventory scopes", "list",
                   help="projects/<id>, folders/<n> or organizations/<n>",
@@ -326,8 +340,9 @@ CATALOG: dict[str, IntegrationSpec] = {s.name: s for s in [
         FieldSpec("OPLIA_SOAR_SIEM_FORMAT", "Format", "choice", ("generic", "splunk_hec"))),
         (("OPLIA_SOAR_SIEM_TOKEN_SECRET", "siem_token"),)),
     IntegrationSpec("vault", "secrets", (
-        FieldSpec("OPLIA_SECRET_PROVIDER", "Secret provider", "choice", ("env", "vault"),
-                  help="prod refuses anything but vault"),
+        FieldSpec("OPLIA_SECRET_PROVIDER", "Secret provider", "choice",
+                  ("env", "vault", "aws-secrets-manager", "azure-key-vault"),
+                  help="prod refuses env; the cloud stores are set up with OPLIA_AWS_SM_* / OPLIA_AZURE_KV_*"),
         FieldSpec("OPLIA_VAULT_ADDR", "Vault address", "url",
                   check=check_url("Vault address", dev_http_loopback=True, path_allowed=False)),
         FieldSpec("OPLIA_VAULT_NAMESPACE", "Namespace (Enterprise / HCP)",
@@ -392,6 +407,9 @@ def apply_persisted_overrides(database_url: str) -> int:
             _BASE_ENV = dict(os.environ)
         if os.environ.get(IGNORE_ENV, "").lower() in ("1", "true", "yes"):
             return 0
+        if database_url.startswith("sqlite:///") and not database_url.startswith("sqlite:///:memory:"):
+            if not os.path.exists(database_url[len("sqlite:///"):].split("?", 1)[0]):
+                return 0  # no control-plane database yet (nothing applied); never create one here
         engine = make_engine(database_url)
         try:
             applied = load_applied(sessionmaker(bind=engine))
@@ -495,6 +513,7 @@ def _validate_configuration(env: dict[str, str]) -> None:
     from pydantic import ValidationError
 
     from oplia_ctl.aiops.config import AIOpsSettings
+    from oplia_ctl.cloud.credentials import CloudCredentialSettings
     from oplia_ctl.config import Settings
     from oplia_ctl.databases.config import DatabaseSettings
     from oplia_ctl.finops.config import FinOpsSettings
@@ -505,7 +524,8 @@ def _validate_configuration(env: dict[str, str]) -> None:
     with _environment(env):
         try:
             settings = Settings()
-            for cls in (FinOpsSettings, IdentitySettings, AIOpsSettings, SOARSettings, DatabaseSettings, VaultSettings):
+            for cls in (FinOpsSettings, IdentitySettings, AIOpsSettings, SOARSettings, DatabaseSettings, VaultSettings,
+                        CloudCredentialSettings):
                 cls()
             settings.assert_production_safe()
         except ValidationError as exc:
@@ -552,6 +572,13 @@ class IntegrationSettingsService:
     def vault_note(self) -> str:
         if self._vault is not None:
             return ""
+        store = getattr(self._secrets, "kind", "")
+        if store in ("aws-secrets-manager", "azure-key-vault"):
+            where = self._secrets.describe()
+            return ("This screen stages secrets in Vault while a change waits for approval; this control plane "
+                    f"uses {where}. Save AWS, Azure and database credentials on the Connect screen. Store other "
+                    "integration secrets in that store under the secret names shown here, then restart the API "
+                    "and workers.")
         return ("Secrets cannot be saved from the console: this control plane does not use Vault "
                 "(OPLIA_SECRET_PROVIDER=env). Set each secret as an environment variable named "
                 "OPLIA_SECRET_<NAME> (upper case, e.g. OPLIA_SECRET_SLACK_WEBHOOK_URL) for the API and "
@@ -566,6 +593,10 @@ class IntegrationSettingsService:
         env.update(self._applied() if applied is None else applied)
         return env
 
+    def effective_env(self) -> dict[str, str]:
+        """The environment as the API sees it: process environment overlaid with console-applied settings."""
+        return self._effective_env()
+
     def secret_names(self, name: str, env: dict[str, str] | None = None) -> list[str]:
         spec = CATALOG[name]
         env = self._effective_env() if env is None else env
@@ -576,7 +607,7 @@ class IntegrationSettingsService:
             except json.JSONDecodeError:
                 entries = []
             return sorted({str(e.get("dsn_secret")) for e in entries if isinstance(e, dict) and e.get("dsn_secret")})
-        return [env.get(k) or default for k, default in spec.secret_names]
+        return [(env.get(k) if k else None) or default for k, default in spec.secret_names]
 
     def _present(self, secret: str) -> bool:
         try:
@@ -792,6 +823,16 @@ class IntegrationSettingsService:
                     invalidate(n)
             staged.clear()
             self.destroy_staging(change_id)
+        self._store_values(name, sets, unsets, change_id, str(payload.get("requested_by", "")))
+        status = self._recheck(name) if self._recheck is not None else None
+        return {"integration": name, "applied": sorted(sets), "removed": sorted(unsets), "secrets": written,
+                "restart_required": True,
+                "restart_note": "workers, CronJobs and other API replicas use the new settings after a restart",
+                "status": status}
+
+    def _store_values(self, name: str, sets: dict[str, str], unsets: list[str], change_id: str,
+                      requested_by: str) -> None:
+        """Persist validated, encoded values; this API process uses them at once (then ``on_applied``)."""
         now = datetime.now(UTC)
         with session_scope(self._sf) as s:
             for k in unsets:
@@ -800,10 +841,10 @@ class IntegrationSettingsService:
                 row = s.get(IntegrationSettingRow, k)
                 if row is None:
                     s.add(IntegrationSettingRow(env_key=k, value=v, integration=name, change_id=change_id,
-                                                requested_by=str(payload.get("requested_by", "")), applied_at=now))
+                                                requested_by=requested_by, applied_at=now))
                 else:
                     row.value, row.integration, row.change_id = v, name, change_id
-                    row.requested_by, row.applied_at = str(payload.get("requested_by", "")), now
+                    row.requested_by, row.applied_at = requested_by, now
         global _BASE_ENV
         with _ENV_LOCK:  # this API process uses the new values immediately
             if _BASE_ENV is None:  # first change in a process started without apply_persisted_overrides
@@ -817,11 +858,32 @@ class IntegrationSettingsService:
             os.environ.update(sets)
         if self._on_applied is not None:
             self._on_applied()
-        status = self._recheck(name) if self._recheck is not None else None
-        return {"integration": name, "applied": sorted(sets), "removed": sorted(unsets), "secrets": written,
-                "restart_required": True,
-                "restart_note": "workers, CronJobs and other API replicas use the new settings after a restart",
-                "status": status}
+
+    def encode_values(self, name: str, values: dict[str, Any]) -> dict[str, str | None]:
+        """Validate submitted values of one integration (``None`` = remove the applied value) with every rule
+        the gated flow uses, including the cross-field rules and a full configuration load."""
+        spec = CATALOG.get(name)
+        if spec is None:
+            raise LookupError(name)
+        fields = {f.env: f for f in spec.fields}
+        out: dict[str, str | None] = {}
+        for key, v in values.items():
+            if key not in fields:
+                raise SettingsError(f"{key} is not an editable setting of {name}")
+            out[key] = None if v is None else _encode(fields[key], v, dev=self._dev)
+        candidate = self._candidate_env(out)
+        if spec.cross is not None:
+            spec.cross(candidate, self._dev)
+        _validate_configuration(candidate)
+        return out
+
+    def apply_direct(self, name: str, encoded: dict[str, str | None], *, actor: str) -> list[str]:
+        """Apply already-validated values without a proposal (the Connect screen: an approver saves directly,
+        every save is audited by the caller). Returns the keys that changed."""
+        sets = {k: v for k, v in encoded.items() if v is not None}
+        unsets = sorted(k for k, v in encoded.items() if v is None)
+        self._store_values(name, sets, unsets, str(uuid.uuid4()), actor)
+        return sorted(encoded)
 
 
 class IntegrationSettingsExecutor:

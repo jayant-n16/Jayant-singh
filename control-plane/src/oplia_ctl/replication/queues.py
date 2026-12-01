@@ -103,9 +103,10 @@ class QueueClients:  # pragma: no cover - real SDK wiring
         return boto3.client("sns", region_name=region)
 
     def servicebus(self, namespace: str) -> Any:
-        from azure.identity import DefaultAzureCredential
         from azure.servicebus import ServiceBusClient
-        return ServiceBusClient(namespace, DefaultAzureCredential())
+
+        from oplia_ctl.cloud.credentials import azure_credential
+        return ServiceBusClient(namespace, azure_credential())
 
     def pubsub_subscriber(self) -> Any:
         from google.cloud import pubsub_v1  # type: ignore[attr-defined]

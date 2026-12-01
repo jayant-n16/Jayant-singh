@@ -81,7 +81,8 @@ class AzureTaggedSource:
 
 
 def _azure_client(subscription_id: str) -> Any:
-    from azure.identity import DefaultAzureCredential
     from azure.mgmt.resource.resources import ResourceManagementClient
 
-    return ResourceManagementClient(DefaultAzureCredential(), subscription_id)
+    from oplia_ctl.cloud.credentials import azure_credential
+
+    return ResourceManagementClient(azure_credential(), subscription_id)

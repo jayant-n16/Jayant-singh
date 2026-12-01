@@ -129,14 +129,16 @@ class DrillClients:
         return boto3.client("ec2", region_name=region)
 
     def azure_compute(self, subscription: str) -> Any:
-        from azure.identity import DefaultAzureCredential
         from azure.mgmt.compute import ComputeManagementClient
-        return ComputeManagementClient(DefaultAzureCredential(), subscription)
+
+        from oplia_ctl.cloud.credentials import azure_credential
+        return ComputeManagementClient(azure_credential(), subscription)
 
     def azure_network(self, subscription: str) -> Any:
-        from azure.identity import DefaultAzureCredential
         from azure.mgmt.network import NetworkManagementClient
-        return NetworkManagementClient(DefaultAzureCredential(), subscription)
+
+        from oplia_ctl.cloud.credentials import azure_credential
+        return NetworkManagementClient(azure_credential(), subscription)
 
     def gcp_instances(self) -> Any:
         from google.cloud import compute_v1

@@ -159,10 +159,11 @@ AZURE_TYPES: dict[str, Category] = {
 
 
 def _azure_resource_client(subscription: str) -> Any:
-    from azure.identity import DefaultAzureCredential
     from azure.mgmt.resource.resources import ResourceManagementClient
 
-    return ResourceManagementClient(DefaultAzureCredential(), subscription)
+    from oplia_ctl.cloud.credentials import azure_credential
+
+    return ResourceManagementClient(azure_credential(), subscription)
 
 
 class AzureInventory:
