@@ -11,7 +11,8 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       "/api": {
-        target: process.env.OPLIA_API_URL ?? "http://localhost:8080",
+        // 127.0.0.1, not localhost: localhost can resolve to ::1 first (seen on WSL), where the API is not listening.
+        target: process.env.OPLIA_API_URL ?? "http://127.0.0.1:8080",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ""),
       },
