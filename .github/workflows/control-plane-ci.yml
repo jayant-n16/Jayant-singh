@@ -224,7 +224,8 @@ jobs:
           node-version: "22"
       - name: Install the control plane
         working-directory: control-plane
-        run: pip install -e .
+        # the postgres extra: the Connect flow tests a real PostgreSQL connection (psycopg)
+        run: pip install -e ".[postgres]"
       - name: Install console dependencies and Chromium
         working-directory: control-plane/console
         run: |
